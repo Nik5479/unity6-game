@@ -951,9 +951,18 @@ public class ScreenshotTest
         int w = tex.width, h = tex.height;
         Vector3 sp = cam.WorldToScreenPoint(moon.transform.position);
         Assert.IsTrue(sp.z > 0f, "Moon behind camera in halo shot");
+        // FIXUP 2026-12-04: WorldToScreenPoint returns SCREEN pixels
+        // (headless CI: 640x480) — the assert runs AFTER RenderScreenshot
+        // restored cam.targetTexture, so scale into texture pixels
+        // (1280x720). Without this the sampler read (320,240) in the
+        // 1280x720 texture — dark sky — and the halo assert failed even
+        // though the halo renders (verified by hand from moon-halo.png:
+        // ring 1.8x = 0.374 vs sky 0.06-0.09).
+        float sx = (float)w / cam.pixelWidth;
+        float sy = (float)h / cam.pixelHeight;
         float dist = Vector3.Distance(cam.transform.position, moon.transform.position);
         float discR = Mathf.Atan(3.65f / dist) / (cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * (h * 0.5f);
-        float cx = sp.x, cy = sp.y;
+        float cx = sp.x * sx, cy = sp.y * sy;
         float disc = SampleLum(tex, (int)cx, (int)cy);
         float ring = 0f;
         float rOff = discR * 1.8f;
