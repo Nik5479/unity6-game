@@ -93,8 +93,12 @@ public class DayNightCycle : MonoBehaviour
             daySkybox.name = "DaySkyProcedural";
             if (daySkybox.HasProperty("_SunDisk")) daySkybox.SetFloat("_SunDisk", 2f);
             if (daySkybox.HasProperty("_SunSize")) daySkybox.SetFloat("_SunSize", 0.035f);
-            if (daySkybox.HasProperty("_AtmosphereThickness")) daySkybox.SetFloat("_AtmosphereThickness", 1.15f);
-            if (daySkybox.HasProperty("_SkyTint")) daySkybox.SetColor("_SkyTint", new Color(0.55f, 0.54f, 0.50f));
+            // VILLAGE GRAPHICS ROUND (2026-12-04): deeper blue zenith —
+            // the old warm-grey tint (0.55,0.54,0.50) read as overcast
+            // haze in the day shots. Slightly thicker atmosphere for a
+            // richer sky gradient at the horizon.
+            if (daySkybox.HasProperty("_AtmosphereThickness")) daySkybox.SetFloat("_AtmosphereThickness", 1.30f);
+            if (daySkybox.HasProperty("_SkyTint")) daySkybox.SetColor("_SkyTint", new Color(0.45f, 0.55f, 0.75f));
             if (daySkybox.HasProperty("_GroundColor")) daySkybox.SetColor("_GroundColor", new Color(0.42f, 0.38f, 0.33f));
             if (daySkybox.HasProperty("_Exposure")) daySkybox.SetFloat("_Exposure", 1.0f);
         }

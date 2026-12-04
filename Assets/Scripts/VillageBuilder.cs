@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.UI;
 
 /// <summary>
@@ -1698,6 +1699,21 @@ public class VillageBuilder : MonoBehaviour
         // hard rim: full strength inside 65% of the radius, feathered
         // out to the rim.
         StampBlotches(px, S, minX, sizeX, minZ, sizeZ, Tiling, tileU, mud, leaves, grass);
+        // (5) VILLAGE GRAPHICS ROUND (2026-12-04): fine grain — the macro
+        // canvas at 16 mud repeats still reads flat brown in the ground
+        // close-up (one mud tile every ~4.4 m, no per-texel variation).
+        // A deterministic +/-3.5% brightness hash over the whole canvas
+        // breaks the flat read at close range without a new texture or a
+        // new material. Build-time only (once, ~1M px); zero runtime cost.
+        for (int i = 0; i < px.Length; i++)
+        {
+            uint gx = (uint)(i % S), gy = (uint)(i / S);
+            uint h = gx * 374761393u + gy * 668265263u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            float n = ((h ^ (h >> 16)) % 1000) / 1000f - 0.5f; // -0.5..0.5
+            float f = 1f + n * 0.07f;
+            px[i] = new Color(px[i].r * f, px[i].g * f, px[i].b * f, 1f);
+        }
 
         Texture2D tex = new Texture2D(S, S, TextureFormat.RGBA32, true, false);
         tex.name = "GroundMacroMud";
@@ -1904,7 +1920,7 @@ public class VillageBuilder : MonoBehaviour
             float r = (1.8f + (i % 4) * 0.33f) * 0.5f;
             float rz = r * (0.8f + (i % 3) * 0.15f);
             StampBlotch(px, s, minX, sizeX, minZ, sizeZ, tiling, tileU, src, tint,
-                spots[i].x, spots[i].z, r, rz, 0.55f);
+                spots[i].x, spots[i].z, r, rz, 0.65f);
         }
         // Grass tufts by the field edge (old GrassPatch positions).
         for (int i = 0; i < 16; i++)
@@ -1916,7 +1932,7 @@ public class VillageBuilder : MonoBehaviour
             Texture2D src = (grass != null) ? grass : mud;
             Color tint = (grass != null) ? Color.white : new Color(0.8f, 0.8f, 0.8f, 1f);
             StampBlotch(px, s, minX, sizeX, minZ, sizeZ, tiling, tileU, src, tint,
-                x, z, pw * 0.5f, pl * 0.5f, 0.55f);
+                x, z, pw * 0.5f, pl * 0.5f, 0.65f);
         }
     }
 
@@ -2873,6 +2889,12 @@ public class VillageBuilder : MonoBehaviour
             beamB.transform.rotation = Quaternion.Euler(10f, 0f, 0f);
             Block(wellPos + new Vector3(0f, 0.4f, 0f), new Vector3(2.2f, 0.9f, 2.2f));
         }
+        else
+        {
+            // VILLAGE GRAPHICS ROUND (2026-12-04): the real well floats
+            // ~0.35 m — see FixWellGrounding below.
+            FixWellGrounding(well);
+        }
 
         // Food pickup (crate) next to the well.
         foodPickup = MakePickup("Pickup_Food", wellPos + new Vector3(1.9f, 0.3f, 1.2f), "Khana", new Vector3(0.65f, 0.6f, 0.65f));
@@ -2917,6 +2939,33 @@ public class VillageBuilder : MonoBehaviour
         lampLight.range = 10f;
         lampGlow = MakeGlowQuad("LampGlow", lampPos + new Vector3(0f, 3.3f, 0f), 2.2f, new Color(1f, 0.7f, 0.3f, 0.55f));
         Block(lampPos + new Vector3(0f, 1.6f, 0f), new Vector3(0.4f, 3.2f, 0.4f));
+    }
+
+    // VILLAGE GRAPHICS ROUND (2026-12-04): the old_well GLB floats
+    // ~0.35 m. Measured from the file itself (vertex histogram of
+    // old_well_with_hanging_bucket_2_qm9u.glb): the single mesh spans
+    // raw y -174.9..1028.4; only 50 verts sit below y=0 — the hanging
+    // bucket, bottom ring at raw y=-174.9 — while the stone wall base
+    // starts at raw y=2.6. Normalised ByHeight 2.4 (scale 2.4/1203.36
+    // = 0.001995) the loader grounds on the bucket, so the wall base
+    // sits (2.6 + 174.9) * 0.001995 = 0.354 m above the ground. Sink so
+    // the WALL BASE sits at -0.05 (the bucket bottom drops to -0.40,
+    // underground inside the shaft — invisible). The loader already
+    // registered the FullBounds block before this callback, so the stale
+    // pre-sink bounds are unregistered and the sunk bounds registered
+    // (an exact-match miss would only leave a second overlapping block
+    // on the same spot — the well stays blocked either way).
+    private static void FixWellGrounding(GameObject well)
+    {
+        if (well == null) return;
+        const float kWellBucketDrop = 0.354f; // measured, see above
+        Bounds before = GetWorldBounds(well);
+        well.transform.position -= Vector3.up * (kWellBucketDrop + 0.05f);
+        Bounds after = GetWorldBounds(well);
+        VillageColliders.Unregister(before);
+        VillageColliders.Register(after);
+        Debug.Log("[Village] Well grounded: wall base at -0.05 (was +0.35), bucket min.y "
+            + after.min.y.ToString("0.00") + " (underground)");
     }
 
     // ------------------------------------------------------------------
@@ -3079,10 +3128,23 @@ public class VillageBuilder : MonoBehaviour
         if (banyanFar != null) banyanFar.SetActive(false);
 
         // Wood fences along the main lane: posts + two rails per segment.
-        for (int i = 0; i < 5; i++)
-        {
-            BuildFenceSegment(new Vector3(-5.5f, 0f, -12f + i * 3.2f), 2.8f);
-        }
+        // VILLAGE GRAPHICS ROUND (2026-12-04): the west fence NO LONGER
+        // runs its full length. House_3's TRUE footprint is 8.18x7.26 m
+        // (measured from thatched_hut_stealth86_50k.glb, not the 6.0x5.0
+        // the fence was placed against), so its east wall crosses x=-5.5
+        // at z=-5.30 and the rail ran INSIDE the house for z -12.07..
+        // -5.31. The fence now runs only where it clears the wall: from
+        // z=-4.9 northward (rail face 0.22 m clear of the wall at the
+        // closest point), and the whole west run shifts east to x=-5.3
+        // (0.30 m clear of House_9's east edge at -5.75, 0.43 m clear of
+        // the well's west rim at -4.72). The house wall itself is the
+        // boundary along the deleted stretch. NOT jogged east around the
+        // house: a jog at x=-4.0 would put a block 0.35 m from the
+        // monster lair (-3.5,-10.5) and fail ColliderTest's
+        // CanMoveTo(-3.5,-12) gap point.
+        BuildFenceSegment(new Vector3(-5.3f, 0f, -4.55f), 0.7f);
+        BuildFenceSegment(new Vector3(-5.3f, 0f, -2.4f), 2.8f);
+        BuildFenceSegment(new Vector3(-5.3f, 0f, 0.8f), 2.8f);
         for (int i = 0; i < 4; i++)
         {
             BuildFenceSegment(new Vector3(5.5f, 0f, 10f + i * 3.0f), 2.6f);
@@ -4119,9 +4181,48 @@ public class VillageBuilder : MonoBehaviour
     // ground height there is correct).
     // Fallback (Object_25 not found, e.g. renamed): the tier profile
     // derived from the .glb on 2026-11-10 (ByHeight 10, 12 tiers) —
-    // tops 0.343/0.427/0.512/0.596/0.681/0.766/0.850/0.935/1.019/1.104/
-    // 1.189/1.273 m, half-widths 4.949 down to 2.771 m. Approximate;
-    // the runtime mesh path is authoritative.
+    // GRAPHICS ROUND 2026-12-04: those tops were measured on the
+    // FLOATING temple (+0.129 lift); corrected here by -0.179 (lift +
+    // 0.05 sink) so they match the sunk temple — tops 0.164/0.248/
+    // 0.333/0.417/0.502/0.587/0.671/0.756/0.840/0.925/1.010/1.094 m,
+    // half-widths 4.949 down to 2.771 m. Approximate; the runtime mesh
+    // path is authoritative.
+    // VILLAGE GRAPHICS ROUND (2026-12-04): the hindu_temple GLB floats
+    // ~0.13 m. Measured from the file: raw bounds y -0.185..14.196; the
+    // ONLY mesh below y=0 is the front gateway base (raw y -0.185..4.448
+    // at z 8.76..9.79) while the plinth base plate sits at raw y=0. The
+    // loader grounds on the gateway piece, lifting the plinth 0.185 raw
+    // x (10/14.381) = 0.129 m off the ground. Sink so the WIDEST base
+    // slab (the plinth base plate, largest XZ footprint — or the plinth
+    // body itself, whose min.y is also raw 0) sits at -0.05; the gateway
+    // piece drops to -0.18, underground at the front — invisible. MUST
+    // run BEFORE RegisterTempleWalkables: the walkable tier tops are
+    // measured from live mesh vertices, so they land on the sunk steps.
+    private static void FixTempleGroundingAndWalkables(GameObject temple)
+    {
+        if (temple == null) return;
+        Renderer widest = null;
+        float widestArea = 0f;
+        foreach (Renderer r in temple.GetComponentsInChildren<Renderer>())
+        {
+            float area = r.bounds.size.x * r.bounds.size.z;
+            if (area > widestArea) { widestArea = area; widest = r; }
+        }
+        if (widest != null)
+        {
+            float plateMinY = widest.bounds.min.y;
+            float shift = plateMinY + 0.05f;
+            if (Mathf.Abs(shift) > 0.001f) temple.transform.position -= Vector3.up * shift;
+            Debug.Log("[Village] Temple grounded on base plate '" + widest.gameObject.name
+                + "' min.y " + plateMinY.ToString("0.00") + " -> -0.05 (shift " + shift.ToString("0.00") + " m)");
+        }
+        else
+        {
+            Debug.LogWarning("[Village] Temple grounding skipped — no renderers found");
+        }
+        RegisterTempleWalkables(temple);
+    }
+
     private static void RegisterTempleWalkables(GameObject temple)
     {
         if (temple == null) return;
@@ -4175,8 +4276,8 @@ public class VillageBuilder : MonoBehaviour
         {
             Debug.LogWarning("[Village] Temple plinth Object_25 not found — "
                 + "using hardcoded tier profile (approximate)");
-            float[] tops = { 0.343f, 0.427f, 0.512f, 0.596f, 0.681f, 0.766f,
-                0.850f, 0.935f, 1.019f, 1.104f, 1.189f, 1.273f };
+            float[] tops = { 0.164f, 0.248f, 0.333f, 0.417f, 0.502f, 0.587f,
+                0.671f, 0.756f, 0.840f, 0.925f, 1.010f, 1.094f };
             float[] halves = { 4.949f, 4.750f, 4.552f, 4.354f, 4.156f, 3.958f,
                 3.760f, 3.563f, 3.365f, 3.167f, 2.969f, 2.771f };
             for (int i = 0; i < tops.Length; i++)
@@ -4196,7 +4297,9 @@ public class VillageBuilder : MonoBehaviour
         // ROUND 6 (aar-paar): the gateway bell tower north of the
         // plinth (Object_39 pillar_bell + the hanging bell Object_49).
         // Measured from hindu_temple_88_62er.glb: the tower stands at
-        // x 0.31..3.99, z -11.19..-9.9, 0..6.59 m — a solid bell
+        // x 0.31..3.99, z -11.19..-9.9, 0..6.59 m on the floating temple
+        // (base -0.05 after the 2026-12-04 grounding sink; the code below
+        // measures live bounds, so it stays correct) — a solid bell
         // pavilion the player must walk AROUND, not through. One block
         // from the base part extended to the tower top (the base is
         // the widest part) plus the bell itself (y 1.74..3.09 — the
@@ -4280,7 +4383,7 @@ public class VillageBuilder : MonoBehaviour
         yield return LoadProp("hindu_temple_88_62er.glb", "Temple",
             new Vector3(2f, 0f, -17f), 0f, 10f,
             GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.None,
-            g => RegisterTempleWalkables(g));
+            g => FixTempleGroundingAndWalkables(g));
         // School landmark (south-west, clear of House_3 and the jungle ring).
         // Phase 1: a pakka school is 5 m tall (the old ByWidth 7 made it
         // 2.6 m — shorter than two Nileshes stacked).
@@ -5751,6 +5854,53 @@ public class VillageBuilder : MonoBehaviour
             mainCam.clearFlags = CameraClearFlags.Skybox;
             mainCam.backgroundColor = new Color(0.53f, 0.81f, 0.98f);
             mainCam.farClipPlane = 300f;
+        }
+
+        // VILLAGE GRAPHICS ROUND (2026-12-04): filmic post — ACES tone
+        // mapping + subtle bloom, built at runtime (no URP asset or scene
+        // file lives in this repo checkout to edit). One global volume,
+        // no new lights, no new textures. Bloom is threshold-gated (0.9:
+        // only near-white — moon disc, lamp bulbs, sun disc — blooms)
+        // with low-quality filtering, so the fullscreen pass stays cheap
+        // at 720p on the Moto G85; ACES rolls the highlights off for the
+        // filmic read. The camera must have post-processing enabled or
+        // the volume is a no-op — forced here (GetComponent first; the
+        // extension-method fallback covers a camera whose additional data
+        // was never attached). Any failure is caught: the game continues
+        // without ACES/bloom, it never blocks the build.
+        try
+        {
+            GameObject volGo = new GameObject("VillagePostVolume");
+            volGo.transform.SetParent(villageRoot, false);
+            UnityEngine.Rendering.Volume volume = volGo.AddComponent<UnityEngine.Rendering.Volume>();
+            volume.isGlobal = true;
+            volume.weight = 1f;
+            UnityEngine.Rendering.VolumeProfile profile = ScriptableObject.CreateInstance<UnityEngine.Rendering.VolumeProfile>();
+            volume.profile = profile;
+            Tonemapping tm = profile.Add<Tonemapping>();
+            tm.mode.overrideState = true;
+            tm.mode.value = TonemappingMode.ACES;
+            Bloom bloom = profile.Add<Bloom>();
+            bloom.threshold.overrideState = true;
+            bloom.threshold.value = 0.9f;
+            bloom.intensity.overrideState = true;
+            bloom.intensity.value = 0.35f;
+            bloom.scatter.overrideState = true;
+            bloom.scatter.value = 0.6f;
+            bloom.highQualityFiltering.overrideState = true;
+            bloom.highQualityFiltering.value = false;
+            if (mainCam != null)
+            {
+                UniversalAdditionalCameraData camData =
+                    mainCam.GetComponent<UniversalAdditionalCameraData>();
+                if (camData == null) camData = mainCam.GetUniversalAdditionalCameraData();
+                if (camData != null) camData.renderPostProcessing = true;
+            }
+            Debug.Log("[Village] Post volume: ACES tonemapping + bloom (threshold 0.9, intensity 0.35)");
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[Village] Post volume failed (game continues without ACES/bloom): " + e.Message);
         }
     }
 

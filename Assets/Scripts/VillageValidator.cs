@@ -620,6 +620,100 @@ public static class VillageValidator
         }
         catch (System.Exception ex) { r.errors++; r.Add("[ValidateVillage] V8 threw: " + ex.Message); }
 
+        // V9/V10/V11 — GRAPHICS ROUND (2026-12-04) grounding fixes:
+        // well base, temple base plate, west fence vs House_3. These are
+        // log-only errors like the rest of ValidateLive (never block
+        // FinishBuild); the fixes themselves ran at build time.
+        try
+        {
+            r.checks++;
+            GameObject well = GameObject.Find("Well");
+            if (well == null) { r.errors++; r.Add("[ValidateVillage] V9 Well missing — grounding fix cannot verify"); }
+            else
+            {
+                // The well is ONE mesh (bucket + wall): its bounds min.y
+                // is the bucket (-0.40 after the sink). Verify the sink
+                // applied via the holder position + bounds min.y. The
+                // primitive fallback (GLB failed to load) is a cylinder
+                // centred at y=0.4 with its base at 0 — correctly
+                // grounded without any sink, so it passes on its own
+                // numbers instead of erroring.
+                Bounds wb = GetBounds(well);
+                float sink = well.transform.position.y;
+                bool glbPath = Mathf.Abs(sink - (-0.40f)) <= 0.05f && Mathf.Abs(wb.min.y - (-0.40f)) <= 0.07f;
+                bool fallbackPath = Mathf.Abs(sink - 0.40f) <= 0.05f && Mathf.Abs(wb.min.y) <= 0.07f;
+                if (glbPath)
+                    r.Add("[ValidateVillage] V9 Well grounded: wall base -0.05, bucket min.y " + wb.min.y.ToString("0.00"));
+                else if (fallbackPath)
+                    r.Add("[ValidateVillage] V9 Well (primitive fallback) grounded: base min.y " + wb.min.y.ToString("0.00"));
+                else
+                {
+                    r.errors++; r.Add("[ValidateVillage] V9 Well not sunk: pos.y " + sink.ToString("0.00") + " bounds.min.y " + wb.min.y.ToString("0.00") + " (expect -0.40/-0.40 GLB, or 0.40/0.00 fallback; wall base -0.05)");
+                }
+            }
+        }
+        catch (System.Exception ex) { r.errors++; r.Add("[ValidateVillage] V9 threw: " + ex.Message); }
+
+        try
+        {
+            r.checks++;
+            GameObject temple = GameObject.Find("Temple");
+            if (temple == null) { r.errors++; r.Add("[ValidateVillage] V10 Temple missing — grounding fix cannot verify"); }
+            else
+            {
+                // Widest base slab (plinth base plate, or the plinth body
+                // if CleanupStrays disabled the plate): its min.y is the
+                // real ground contact — must sit at -0.05, not +0.13.
+                Renderer widest = null; float widestArea = 0f;
+                foreach (Renderer rr in temple.GetComponentsInChildren<Renderer>())
+                {
+                    float area = rr.bounds.size.x * rr.bounds.size.z;
+                    if (area > widestArea) { widestArea = area; widest = rr; }
+                }
+                if (widest == null) { r.errors++; r.Add("[ValidateVillage] V10 Temple has no renderers"); }
+                else if (widest.bounds.min.y > 0.02f || widest.bounds.min.y < -0.12f)
+                {
+                    r.errors++; r.Add("[ValidateVillage] V10 Temple base '" + widest.gameObject.name + "' min.y " + widest.bounds.min.y.ToString("0.00") + " (expect -0.05 +/-0.07)");
+                }
+                else r.Add("[ValidateVillage] V10 Temple grounded: base '" + widest.gameObject.name + "' min.y " + widest.bounds.min.y.ToString("0.00"));
+            }
+        }
+        catch (System.Exception ex) { r.errors++; r.Add("[ValidateVillage] V10 threw: " + ex.Message); }
+
+        try
+        {
+            r.checks++;
+            GameObject house3 = GameObject.Find("House_3");
+            if (house3 == null) { r.errors++; r.Add("[ValidateVillage] V11 House_3 missing — fence check cannot verify"); }
+            else
+            {
+                // West fence rails must not intersect House_3's east wall:
+                // SAT on each live rail OBB vs the house OBB (true
+                // footprint 8.18x7.26, yaw -10, centre (-9,-9)). Rails
+                // are axis-aligned boxes (0.09 wide, length along z);
+                // posts sit at the rail ends, so a clear rail implies
+                // clear posts. The east fence (x=5.5) is checked too —
+                // it is 14 m from the house, so it always passes.
+                Transform root = builder.VillageRootTransform;
+                if (root == null) { r.errors++; r.Add("[ValidateVillage] V11 Village root missing"); }
+                else
+                {
+                    foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (t.name != "FenceRailTop" && t.name != "FenceRailLow") continue;
+                        Bounds rb = GetBounds(t.gameObject);
+                        float s = SatOverlap(rb.center.x, rb.center.z, rb.size.x, rb.size.z, 0f,
+                            -9f, -9f, 8.18f, 7.26f, -10f);
+                        if (s > 0f)
+                        {
+                            r.errors++; r.Add("[ValidateVillage] V11 FENCE-IN-WALL " + t.name + " at " + rb.center.ToString("F1") + " pen " + s.ToString("0.00") + " into House_3");
+                        }
+                    }
+                }
+            }
+        }
+        catch (System.Exception ex) { r.errors++; r.Add("[ValidateVillage] V11 threw: " + ex.Message); }
+
         // Banned names — live scan of the whole Village root (any hit is an
         // error no matter who created it; the expansion's own names are also
         // checked via the entries above).

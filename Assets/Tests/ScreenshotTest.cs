@@ -735,12 +735,20 @@ public class ScreenshotTest
         Assert.IsTrue(File.Exists(shot19), "Screenshot 19 file missing: " + shot19);
         // Shot 21: hero scale beside House_7 — Nilesh standing next to
         // the new west house so the house height reads against him.
-        // The player is teleported back to the recorded spawn pose by
-        // the block below (before the dusk/night shots), so this move
-        // does not leak into the rest of the test.
-        player.transform.position = new Vector3(-13f, 0.5f, 7.75f);
+        // GRAPHICS ROUND (2026-12-04): the Round 1 pose shot from INSIDE
+        // the player hut — the old camera (-8.5,2,7.75) sits inside
+        // House_Player's footprint (x -12.5..-5.5, z 3..9), so the frame
+        // was a doorway view. New pose shoots from the WEST: Nilesh
+        // stands by House_7's west wall (-21.3,7.75, clear of the ring-1
+        // trunk blocks at (-21,5) and (-21,10)), camera further west at
+        // (-26,2.5,7.75) looking east at the house centre — the full
+        // 4.0 m house + the 1.75 m hero in one frame. The player is
+        // teleported back to the recorded spawn pose by the block below
+        // (before the dusk/night shots), so this move does not leak into
+        // the rest of the test.
+        player.transform.position = new Vector3(-21.3f, 0.5f, 7.75f);
         player.transform.rotation = Quaternion.Euler(0f, 270f, 0f);
-        cam.transform.position = new Vector3(-8.5f, 2f, 7.75f);
+        cam.transform.position = new Vector3(-26f, 2.5f, 7.75f);
         cam.transform.LookAt(new Vector3(-17.25f, 2f, 7.75f));
         yield return null;
         string shot21 = RenderScreenshot(cam, "hero-scale-house7.png", 1280, 720);
@@ -809,9 +817,15 @@ public class ScreenshotTest
         // VILLAGE EXPANSION (DESIGN §9), shot 20: lane night — down the
         // north lane (Lane B) at night, the new houses + lamp posts in
         // frame. The cycle is already at night here.
+        // GRAPHICS ROUND (2026-12-04): the Round 1 camera (0,2,14) sat
+        // 1.6 m from Haystack_1 (0.5,12.5) and the haystack filled the
+        // frame. Moved south of the haystack to (-1.5,2.2,10), still on
+        // the north lane looking south at the chowk lamp — the haystack
+        // is behind the camera now, and the handpump (1.5,9) sits at the
+        // frame edge, not the foreground.
         Behaviour follow20 = cam.GetComponent("CameraFollow") as Behaviour;
         if (follow20 != null) follow20.enabled = false;
-        cam.transform.position = new Vector3(0f, 2f, 14f);
+        cam.transform.position = new Vector3(-1.5f, 2.2f, 10f);
         cam.transform.LookAt(new Vector3(2.5f, 1.5f, 1.5f));
         yield return null;
         string shot20 = RenderScreenshot(cam, "lane-night.png", 1280, 720);
