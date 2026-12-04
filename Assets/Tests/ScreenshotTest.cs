@@ -1039,6 +1039,29 @@ public class ScreenshotTest
         System.Collections.Generic.List<string> occluderNames;
         CollectShotOccluders(out occluders, out occluderNames);
         System.Collections.Generic.List<Vector3> trunks = CollectShotTrunks();
+        // PHASE 6 (2026-12-05): canopy spheres — the Phase 5 search only
+        // checked trunks + a centre ray, so it picked a camera INSIDE
+        // the ring-1 mango crown (cam (-25.29,2.20,7.75) is 4.47 m from
+        // trunk (-21,9), inside its ~5.2 m crown) while the diag printed
+        // CLEAR. The spheres below gate every candidate (see
+        // ShotPoseClear): camera + player outside, and the five frustum
+        // rays clear.
+        System.Collections.Generic.List<CanopySphere> canopies = CollectCanopySpheres();
+        float canopyRMin = float.MaxValue, canopyRMax = 0f;
+        foreach (CanopySphere s in canopies)
+        {
+            if (s.radius < canopyRMin) canopyRMin = s.radius;
+            if (s.radius > canopyRMax) canopyRMax = s.radius;
+        }
+        Debug.Log("[Test] Shot21 canopies=" + canopies.Count
+            + (canopies.Count == 0 ? "" : (" radiusMin=" + canopyRMin.ToString("F2") + " radiusMax=" + canopyRMax.ToString("F2"))));
+        // Hero height for the frame's player corners (head = feet +
+        // heroH - 0.1). Falls back to 1.75 m if the player has no
+        // renderers (same fallback the c3 check uses for the figure).
+        float heroH = 1.75f;
+        GameObject playerGO = GameObject.Find("Player");
+        Bounds heroBounds;
+        if (playerGO != null && TryShotBounds(playerGO, out heroBounds)) heroH = heroBounds.size.y;
         Debug.Log("[Test] Shot21 House_7 bounds=" + b7.ToString()
             + " occluders=" + occluders.Count + " trunks=" + trunks.Count);
         float houseH = b7.size.y;
@@ -1065,8 +1088,24 @@ public class ScreenshotTest
                     Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
                     Vector3 objPoint = new Vector3(b7.center.x, b7.min.y + houseH * 0.35f, b7.center.z);
                     Vector3 lt = (chest + objPoint) * 0.5f;
+                    // PHASE 6: the five frustum rays — centre + the four
+                    // corners of the hero-frame rectangle: player chest,
+                    // player head, and the two top corners of the House_7
+                    // face being photographed (face centre pushed to the
+                    // roof line, spread by the face's half-width). The
+                    // centre ray alone proved nothing (Phase 5: CLEAR
+                    // with the lens inside the crown) — the top corners
+                    // are the rays that actually cross the ring canopy.
+                    Vector3 head = pp + new Vector3(0f, heroH - 0.1f, 0f);
+                    Vector3 perp = new Vector3(-dir.z, 0f, dir.x);
+                    float halfW = (Mathf.Abs(dir.x) > 0.5f) ? b7.extents.z : b7.extents.x;
+                    Vector3 faceCenter = b7.center + dir * face;
+                    Vector3 topA = new Vector3(faceCenter.x + perp.x * halfW, b7.max.y, faceCenter.z + perp.z * halfW);
+                    Vector3 topB = new Vector3(faceCenter.x - perp.x * halfW, b7.max.y, faceCenter.z - perp.z * halfW);
+                    Vector3[] framePoints = new Vector3[] { lt, chest, head, topA, topB };
+                    string[] frameLabels = new string[] { "centre", "chest", "head", "houseTopA", "houseTopB" };
                     string why;
-                    if (!ShotPoseClear(pp, cp, chest, lt, occluders, occluderNames, trunks, out why))
+                    if (!ShotPoseClear(pp, cp, chest, lt, occluders, occluderNames, trunks, canopies, framePoints, frameLabels, out why))
                     {
                         Debug.Log("[Test] Shot21 side " + sideNames[s] + " off=" + off + " camDist=" + cd.ToString("F1")
                             + " REJECTED: " + why);
@@ -1083,7 +1122,8 @@ public class ScreenshotTest
                     playerYaw = Mathf.Atan2(prof.x, prof.z) * Mathf.Rad2Deg;
                     Debug.Log("[Test] Shot21 CHOSEN side " + sideNames[s] + " off=" + off + " camDist=" + cd.ToString("F1")
                         + " player=" + pp + " cam=" + cp + " look=" + lt + " yaw=" + playerYaw.ToString("F0"));
-                    LogShotRayDiag("shot21", cp, chest, occluders, occluderNames, trunks);
+                    LogShotRayDiag("shot21", cp, chest, occluders, occluderNames, trunks, canopies);
+                    Debug.Log("[Test] Shot21 frustum: centre+4 corners clear of " + canopies.Count + " canopy spheres");
                     return true;
                 }
             }
@@ -1096,11 +1136,16 @@ public class ScreenshotTest
     // building footprint (XZ, padded) and every trunk (radial), and
     // both rays — camera->player chest and camera->look target — miss
     // every building (except House_7 on the look ray, which ends at
-    // it) and every trunk. Returns false with the reason in `why`.
+    // it) and every trunk. PHASE 6: the canopy spheres gate it too —
+    // (a) camera and (b) player outside every crown (+0.3 m), and
+    // (c) all five frustum rays (centre + frame corners) miss every
+    // crown (segment-sphere). Returns false with the reason in `why`.
     private bool ShotPoseClear(Vector3 playerPos, Vector3 camPos, Vector3 chest, Vector3 lookTarget,
         System.Collections.Generic.List<Bounds> occluders,
         System.Collections.Generic.List<string> names,
-        System.Collections.Generic.List<Vector3> trunks, out string why)
+        System.Collections.Generic.List<Vector3> trunks,
+        System.Collections.Generic.List<CanopySphere> canopies,
+        Vector3[] framePoints, string[] frameLabels, out string why)
     {
         why = "";
         foreach (Bounds b in occluders)
@@ -1130,6 +1175,32 @@ public class ScreenshotTest
             if (ShotSegmentPointDist2D(camPos, lookTarget, t) < 0.5f)
             { why = "camera->house ray passes " + ShotSegmentPointDist2D(camPos, lookTarget, t).ToString("F2") + " m from trunk at " + t; return false; }
         }
+        // PHASE 6 canopy gates (see CollectCanopySpheres for the
+        // sphere definition). A crown is a ball, not a 0..13 m AABB:
+        // a low ray passing UNDER the leaves misses the ball, while
+        // a camera standing inside the crown — or a frame-corner ray
+        // crossing it — is caught. The corner rays are the ones that
+        // matter: the Phase 5 camera passed the trunk + centre-ray
+        // checks and still shot leaves, because the leaves entered
+        // through the top of the frame.
+        foreach (CanopySphere s in canopies)
+        {
+            float camD = Vector3.Distance(camPos, s.center);
+            if (camD < s.radius + 0.3f)
+            { why = "camera inside canopy sphere " + s.name + " centre=" + s.center + " (dist " + camD.ToString("F2") + " m < radius+0.3 " + (s.radius + 0.3f).ToString("F2") + " m)"; return false; }
+            float plD = Vector3.Distance(playerPos, s.center);
+            if (plD < s.radius + 0.3f)
+            { why = "player inside canopy sphere " + s.name + " centre=" + s.center + " (dist " + plD.ToString("F2") + " m < radius+0.3 " + (s.radius + 0.3f).ToString("F2") + " m)"; return false; }
+        }
+        for (int i = 0; i < framePoints.Length; i++)
+        {
+            foreach (CanopySphere s in canopies)
+            {
+                float closest, tHit;
+                if (SegmentSphereHit(camPos, framePoints[i], s.center, s.radius, out closest, out tHit))
+                { why = "frustum ray cam->" + frameLabels[i] + " " + framePoints[i] + " hits canopy sphere " + s.name + " centre=" + s.center + " (closest " + closest.ToString("F2") + " m < radius " + s.radius.ToString("F2") + " m)"; return false; }
+            }
+        }
         return true;
     }
 
@@ -1138,10 +1209,18 @@ public class ScreenshotTest
     // or CLEAR. Called for the chosen pose (must print CLEAR — the
     // geometric proof the search already enforced) and for the old
     // vantage (must name House_5 — the diagnosis, in the CI log).
+    // PHASE 6: also reports the FIRST canopy sphere hit on the same
+    // ray (segment-sphere) on its own line, so the log proves the
+    // centre ray is clear of crowns as well as walls. NOTE the centre
+    // ray alone is NOT the frustum proof — the corner rays are
+    // enforced by ShotPoseClear and logged as REJECTED/CHOSEN lines,
+    // not here. A CLEAR canopy line here with a leaf-filled photo
+    // would mean the corners, not the centre, are the problem.
     private void LogShotRayDiag(string tag, Vector3 camPos, Vector3 target,
         System.Collections.Generic.List<Bounds> occluders,
         System.Collections.Generic.List<string> names,
-        System.Collections.Generic.List<Vector3> trunks)
+        System.Collections.Generic.List<Vector3> trunks,
+        System.Collections.Generic.List<CanopySphere> canopies)
     {
         string first = "CLEAR";
         float firstT = float.MaxValue;
@@ -1175,6 +1254,25 @@ public class ScreenshotTest
         Debug.Log("[Test] ShotRayDiag " + tag + ": cam=" + camPos + " target=" + target
             + " firstOccluder=" + first
             + (first == "CLEAR" ? "" : (" hitPoint=" + firstPoint + " dist=" + dist.ToString("F2") + " m")));
+        // PHASE 6: first canopy sphere on the same ray (segment-sphere,
+        // ordered by t along the ray — the nearest crown the ray enters).
+        string canopyFirst = "CLEAR";
+        float canopyFirstT = float.MaxValue;
+        Vector3 canopyFirstPoint = Vector3.zero;
+        float canopyFirstDist = 0f;
+        foreach (CanopySphere s in canopies)
+        {
+            float cd, ct;
+            if (SegmentSphereHit(camPos, target, s.center, s.radius, out cd, out ct) && ct < canopyFirstT)
+            {
+                canopyFirstT = ct;
+                canopyFirst = s.name;
+                canopyFirstPoint = Vector3.Lerp(camPos, target, ct);
+                canopyFirstDist = cd;
+            }
+        }
+        Debug.Log("[Test] ShotRayDiag " + tag + " canopy: firstHit=" + canopyFirst
+            + (canopyFirst == "CLEAR" ? "" : (" hitPoint=" + canopyFirstPoint + " closest=" + canopyFirstDist.ToString("F2") + " m")));
     }
 
     // Proves the old-vantage diagnosis against LIVE rendered bounds
@@ -1191,6 +1289,7 @@ public class ScreenshotTest
         System.Collections.Generic.List<string> names;
         CollectShotOccluders(out occluders, out names);
         System.Collections.Generic.List<Vector3> trunks = CollectShotTrunks();
+        System.Collections.Generic.List<CanopySphere> canopies = CollectCanopySpheres();
         for (int i = 0; i < occluders.Count; i++)
         {
             Bounds b = occluders[i];
@@ -1201,7 +1300,18 @@ public class ScreenshotTest
                 && oldPlayer.y > b.min.y && oldPlayer.y < b.max.y)
                 Debug.Log("[Test] Shot21OldDiag: PLAYER INSIDE " + names[i] + " bounds=" + b.ToString());
         }
-        LogShotRayDiag("shot21-OLD", oldCam, oldPlayer, occluders, names, trunks);
+        // PHASE 6: was the old camera/player standing inside a crown?
+        // (The pre-Phase-5 vantage is far from the ring, so these lines
+        // are expected NOT to print — the old failure was House_5, and
+        // the Phase 5 failure was the NEW west camera in the crown.)
+        foreach (CanopySphere s in canopies)
+        {
+            if (Vector3.Distance(oldCam, s.center) < s.radius + 0.3f)
+                Debug.Log("[Test] Shot21OldDiag: CAMERA INSIDE canopy sphere " + s.name + " centre=" + s.center + " radius=" + s.radius.ToString("F2"));
+            if (Vector3.Distance(oldPlayer, s.center) < s.radius + 0.3f)
+                Debug.Log("[Test] Shot21OldDiag: PLAYER INSIDE canopy sphere " + s.name + " centre=" + s.center + " radius=" + s.radius.ToString("F2"));
+        }
+        LogShotRayDiag("shot21-OLD", oldCam, oldPlayer, occluders, names, trunks, canopies);
     }
 
     // Building occluders for the shot-21 search/diag: every big
@@ -1228,9 +1338,13 @@ public class ScreenshotTest
     // Tree trunks for the shot-21 search/diag: hero trees + ring
     // clones (named *_Ring), all direct children of Village. The
     // far-source templates (Tree_MangoFar, at (0,0,-80)) are excluded
-    // by the name filter. Canopy is deliberately NOT an occluder
-    // here — a ray at y~2 passes under it (SizeCheckTest lesson);
-    // only the thin trunk post can block the shot.
+    // by the name filter. Trunks stay as thin-post 2D checks: a trunk
+    // at y~2 CAN block the low rays. The CANOPY used to be "deliberately
+    // NOT an occluder" here (a ray at y~2 passes under it) — that rule
+    // is what let the Phase 5 camera sit inside the ring-1 mango crown
+    // while the centre ray printed CLEAR. The canopy is now checked
+    // separately as spheres (CollectCanopySpheres, below); the trunk
+    // check and the sphere check are complementary, not alternatives.
     private System.Collections.Generic.List<Vector3> CollectShotTrunks()
     {
         var trunks = new System.Collections.Generic.List<Vector3>();
@@ -1245,6 +1359,82 @@ public class ScreenshotTest
                 trunks.Add(t.position);
         }
         return trunks;
+    }
+
+    // PHASE 6 (2026-12-05): one canopy sphere per tree.
+    private struct CanopySphere
+    {
+        public Vector3 center;
+        public float radius;
+        public string name;
+        public CanopySphere(Vector3 center, float radius, string name)
+        {
+            this.center = center; this.radius = radius; this.name = name;
+        }
+    }
+
+    // Canopy spheres for the shot-21 search/diag, from LIVE scene
+    // objects: every ring clone ("*_Ring": Tree_MangoFar_Ring /
+    // Tree_BanyanFar_Ring) plus the hero trees ("Tree_Mango",
+    // "Tree_Banyan") — same Village direct-children traversal as
+    // CollectShotTrunks. The far-source templates (Tree_MangoFar /
+    // Tree_BanyanFar, parked at (0,0,-80) and inactive) are excluded
+    // by the name filter. Sphere: centre = (trunk x, bounds centre.y
+    // + bounds size.y * 0.1, trunk z) where trunk is the object's
+    // transform position (XZ); radius = max(bounds extents.x,
+    // bounds extents.z). The +0.1y lifts the centre into the crown
+    // (the union bounds' centre sits low because the trunk fills the
+    // lower half). A full AABB is deliberately NOT used: a 2 m ray
+    // passing under a canopy still intersects the 0..13 m AABB and
+    // wrongly rejects good sides (SizeCheckTest lesson) — the sphere
+    // is the crown-only fix.
+    // KNOWN LIMIT (do not silently work around it): the ball is
+    // conservative vertically — it reaches below the real crown's
+    // lower edge, so a ray to a high frame corner can hit the ball
+    // while passing under the real leaves. If the search ever finds
+    // no side, that is the finding to report (layout change, or a
+    // crown-accurate ellipsoid as a Phase 6 follow-up) — never
+    // weaken the check to force a pose.
+    private System.Collections.Generic.List<CanopySphere> CollectCanopySpheres()
+    {
+        var spheres = new System.Collections.Generic.List<CanopySphere>();
+        GameObject village = GameObject.Find("Village");
+        Transform villageT = village != null ? village.transform : null;
+        if (villageT == null) return spheres;
+        foreach (Transform t in Object.FindObjectsOfType<Transform>())
+        {
+            if (t == null || t.parent != villageT) continue;
+            string tn = t.name;
+            if (tn != "Tree_Mango" && tn != "Tree_Banyan" && !tn.EndsWith("_Ring")) continue;
+            Bounds b;
+            if (!TryShotBounds(t.gameObject, out b)) continue;
+            Vector3 centre = new Vector3(t.position.x, b.center.y + b.size.y * 0.1f, t.position.z);
+            float radius = Mathf.Max(b.extents.x, b.extents.z);
+            if (radius <= 0.01f) continue;
+            spheres.Add(new CanopySphere(centre, radius, tn));
+        }
+        return spheres;
+    }
+
+    // Does segment a->b enter the sphere? Closest-approach test in
+    // 3D (not 2D): tHit is the clamped parameter of the closest
+    // point, closestDist its distance to the centre. Starting inside
+    // the sphere counts as a hit at t=0.
+    private static bool SegmentSphereHit(Vector3 a, Vector3 b, Vector3 centre, float radius,
+        out float closestDist, out float tHit)
+    {
+        Vector3 d = b - a;
+        float lenSq = d.sqrMagnitude;
+        if (lenSq < 1e-8f)
+        {
+            tHit = 0f;
+            closestDist = Vector3.Distance(a, centre);
+            return closestDist < radius;
+        }
+        tHit = Mathf.Clamp01(Vector3.Dot(centre - a, d) / lenSq);
+        Vector3 closest = a + d * tHit;
+        closestDist = Vector3.Distance(closest, centre);
+        return closestDist < radius;
     }
 
     // Union of every renderer bounds under go (same measure as

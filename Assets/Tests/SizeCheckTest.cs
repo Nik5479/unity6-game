@@ -97,11 +97,18 @@ public class SizeCheckTest
         // Occluders for the pose search: every big BUILDING, so the camera
         // never ends up staring at a wall instead of the landmark (first
         // run: House_5's shot was blocked by the player's hut, the cow's
-        // by House_2). Trees are deliberately NOT occluders: a ray at
-        // 2 m height passing under a canopy still intersects the canopy's
-        // 0..13 m AABB, which wrongly rejected good sides — the haveli
-        // and banyan shots regressed to jungle foliage when trees were
-        // included. A trunk on the ray is thin enough to see past.
+        // by House_2). PHASE 6 (2026-12-05): trees ARE occluders now —
+        // as canopy SPHERES (CollectCanopySpheres), not as full AABBs.
+        // The old "trees are deliberately NOT occluders" rule existed
+        // because a ray at 2 m height passing under a canopy still
+        // intersects the canopy's 0..13 m AABB, which wrongly rejected
+        // good sides — the haveli and banyan shots regressed to jungle
+        // foliage when trees were included. A crown-only sphere fixes
+        // that: the ball is centred on the crown, so a low ray passing
+        // under the leaves misses it, while a camera standing inside
+        // the crown (or a view ray through it) is caught. A trunk on
+        // the ray is thin enough to see past — trunks stay
+        // non-occluders.
         System.Collections.Generic.List<Bounds> buildings = new System.Collections.Generic.List<Bounds>();
         System.Collections.Generic.List<string> buildingNames = new System.Collections.Generic.List<string>();
         string[] buildingNameList = { "House_Player", "House_2", "House_3", "House_4", "House_5", "House_6",
@@ -114,6 +121,10 @@ public class SizeCheckTest
             buildings.Add(ob);
             buildingNames.Add(n);
         }
+        // PHASE 6: canopy spheres, collected once (the trees never move
+        // during this test). See CollectCanopySpheres for the definition.
+        System.Collections.Generic.List<CanopySphere> canopies = CollectCanopySpheres();
+        Debug.Log("[SizeCheck] Canopy spheres: " + canopies.Count);
 
         foreach (Landmark lm in kLandmarks)
         {
@@ -208,7 +219,7 @@ public class SizeCheckTest
                 Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
                 Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
                 Vector3 lt = (chest + objPoint) * 0.5f;
-                if (!PoseClear(pp, cp, lt, lm.goName, buildings, buildingNames)) continue;
+                if (!PoseClear(pp, cp, lt, lm.goName, buildings, buildingNames, canopies)) continue;
                 playerPos = pp;
                 camPos = cp;
                 lookTarget = lt;
@@ -236,9 +247,42 @@ public class SizeCheckTest
             cam.transform.LookAt(lookTarget);
             yield return null;
             yield return null;
-            string shot = RenderScreenshot(cam, "size-" + lm.slug + ".png", 960, 540);
-            Assert.IsNotNull(shot, "Size screenshot failed: " + lm.slug);
-            Assert.IsTrue(File.Exists(shot), "Size screenshot missing: " + shot);
+            // PHASE 6 (2026-12-05): banyan crown luminance. The Phase 5
+            // size-banyan.png passed every assert while showing dark
+            // ring leaves at point-blank range — a passing test must
+            // not hide a black canopy again. The crown rect is
+            // projected from the landmark's own rendered bounds (upper
+            // half) BEFORE the render, and the mean luminance is
+            // sampled from the Texture2D inside RenderScreenshotSampled
+            // before it is destroyed. Calibration: a black canopy reads
+            // <0.05, lit foliage >=0.12 — the 0.08 bar sits between
+            // them. The OLD failing frame's whole-frame mean was 0.188
+            // (bright wall + sky in frame), which is why whole-frame
+            // mean is USELESS and the assert measures the projected
+            // crown rect only. Other landmarks keep the plain render.
+            string shot;
+            if (lm.slug == "banyan")
+            {
+                Rect crownRect;
+                string crownWhy;
+                Assert.IsTrue(TryCrownPixelRect(cam, b, 960, 540, out crownRect, out crownWhy),
+                    "Banyan crown rect unusable: " + crownWhy);
+                float crownLum;
+                shot = RenderScreenshotSampled(cam, "size-" + lm.slug + ".png", 960, 540, crownRect, out crownLum);
+                Assert.IsNotNull(shot, "Size screenshot failed: " + lm.slug);
+                Assert.IsTrue(File.Exists(shot), "Size screenshot missing: " + shot);
+                Debug.Log("[SizeCheck] banyan crown luminance=" + crownLum.ToString("F3")
+                    + " rect=" + crownRect);
+                Assert.GreaterOrEqual(crownLum, 0.08f,
+                    "Banyan crown is BLACK in size-banyan.png (crown luminance " + crownLum.ToString("F3")
+                    + " < 0.08) — the framing fix did not land a lit crown; see the photo, not just the pose log");
+            }
+            else
+            {
+                shot = RenderScreenshot(cam, "size-" + lm.slug + ".png", 960, 540);
+                Assert.IsNotNull(shot, "Size screenshot failed: " + lm.slug);
+                Assert.IsTrue(File.Exists(shot), "Size screenshot missing: " + shot);
+            }
         }
 
         player.transform.position = savedPlayerPos;
@@ -276,12 +320,21 @@ public class SizeCheckTest
     // Is this pose usable? The player and the camera must stand clear of
     // every building (not inside one), and the view ray from the camera
     // to the look target must not cross any building (the target itself
-    // is excluded — the ray ends at it). Anything wrong returns false
-    // and the caller tries the next side.
+    // is excluded — the ray ends at it). PHASE 6: the same rule now
+    // covers canopy spheres — (a) the camera must stand outside every
+    // crown (+0.3 m) and (c) the view ray must miss every crown. The
+    // target landmark's own crown is excluded from the ray check only
+    // (the ray is supposed to reach the subject — same principle as
+    // the target building above); it stays in the camera-point check,
+    // so the camera still cannot sit inside the subject's own crown.
+    // Anything wrong returns false and the caller tries the next side.
+    // Canopy rejections are logged (building rejections stay silent,
+    // as before) so the CI log shows which side the crown killed.
     private static bool PoseClear(Vector3 playerPos, Vector3 camPos, Vector3 lookTarget,
         string targetName,
         System.Collections.Generic.List<Bounds> buildings,
-        System.Collections.Generic.List<string> buildingNames)
+        System.Collections.Generic.List<string> buildingNames,
+        System.Collections.Generic.List<CanopySphere> canopies)
     {
         foreach (Bounds b in buildings)
         {
@@ -296,6 +349,29 @@ public class SizeCheckTest
             // the target behind it.
             Bounds padded = new Bounds(b.center, b.size + new Vector3(0.4f, 0.4f, 0.4f));
             if (SegmentHitsAABB(camPos, lookTarget, padded)) return false;
+        }
+        foreach (CanopySphere s in canopies)
+        {
+            float camD = Vector3.Distance(camPos, s.center);
+            if (camD < s.radius + 0.3f)
+            {
+                Debug.Log("[SizeCheck] " + targetName + " pose rejected: camera inside canopy sphere " + s.name
+                    + " centre=" + s.center
+                    + " (dist " + camD.ToString("F2") + " m < radius+0.3 " + (s.radius + 0.3f).ToString("F2") + " m)");
+                return false;
+            }
+        }
+        foreach (CanopySphere s in canopies)
+        {
+            if (s.name == targetName) continue;
+            float closest, tHit;
+            if (SegmentSphereHit(camPos, lookTarget, s.center, s.radius, out closest, out tHit))
+            {
+                Debug.Log("[SizeCheck] " + targetName + " pose rejected: view ray hits canopy sphere " + s.name
+                    + " centre=" + s.center
+                    + " (closest " + closest.ToString("F2") + " m < radius " + s.radius.ToString("F2") + " m)");
+                return false;
+            }
         }
         return true;
     }
@@ -332,6 +408,156 @@ public class SizeCheckTest
         return tmin <= tmax;
     }
 
+    // PHASE 6 (2026-12-05): one canopy sphere per tree — same
+    // definition as ScreenshotTest (duplicated here on purpose: the
+    // two test files already duplicate helpers like SegmentHitsAABB;
+    // no shared file). Centre = (trunk x, bounds centre.y + bounds
+    // size.y * 0.1, trunk z); radius = max(bounds extents.x,
+    // bounds extents.z). Crown-only: a full AABB wrongly rejects
+    // good sides (see the buildings comment above).
+    private struct CanopySphere
+    {
+        public Vector3 center;
+        public float radius;
+        public string name;
+        public CanopySphere(Vector3 center, float radius, string name)
+        {
+            this.center = center; this.radius = radius; this.name = name;
+        }
+    }
+
+    // Canopy spheres from LIVE scene objects: every ring clone
+    // ("*_Ring") plus the hero trees ("Tree_Mango", "Tree_Banyan"),
+    // all direct children of Village. The far-source templates
+    // (Tree_MangoFar / Tree_BanyanFar, parked at (0,0,-80) and
+    // inactive) are excluded by the name filter.
+    private static System.Collections.Generic.List<CanopySphere> CollectCanopySpheres()
+    {
+        var spheres = new System.Collections.Generic.List<CanopySphere>();
+        GameObject village = GameObject.Find("Village");
+        Transform villageT = village != null ? village.transform : null;
+        if (villageT == null) return spheres;
+        foreach (Transform t in Object.FindObjectsOfType<Transform>())
+        {
+            if (t == null || t.parent != villageT) continue;
+            string tn = t.name;
+            if (tn != "Tree_Mango" && tn != "Tree_Banyan" && !tn.EndsWith("_Ring")) continue;
+            Bounds b;
+            if (!TryRenderedBounds(t.gameObject, out b)) continue;
+            Vector3 centre = new Vector3(t.position.x, b.center.y + b.size.y * 0.1f, t.position.z);
+            float radius = Mathf.Max(b.extents.x, b.extents.z);
+            if (radius <= 0.01f) continue;
+            spheres.Add(new CanopySphere(centre, radius, tn));
+        }
+        return spheres;
+    }
+
+    // Does segment a->b enter the sphere? Closest-approach test in
+    // 3D: tHit is the clamped parameter of the closest point,
+    // closestDist its distance to the centre. Starting inside the
+    // sphere counts as a hit at t=0.
+    private static bool SegmentSphereHit(Vector3 a, Vector3 b, Vector3 centre, float radius,
+        out float closestDist, out float tHit)
+    {
+        Vector3 d = b - a;
+        float lenSq = d.sqrMagnitude;
+        if (lenSq < 1e-8f)
+        {
+            tHit = 0f;
+            closestDist = Vector3.Distance(a, centre);
+            return closestDist < radius;
+        }
+        tHit = Mathf.Clamp01(Vector3.Dot(centre - a, d) / lenSq);
+        Vector3 closest = a + d * tHit;
+        closestDist = Vector3.Distance(closest, centre);
+        return closestDist < radius;
+    }
+
+    // PHASE 6: project the crown (upper half of the landmark's
+    // rendered bounds) into TEXTURE pixels. The 8 crown-box corners go
+    // through Camera.WorldToScreenPoint; the rect is their min/max,
+    // clamped to the frame. Screen pixels are scaled into texture
+    // pixels (the render is texW x texH; the headless Game View is
+    // smaller — same scaling as ScreenshotTest.AssertMoonHaloPixels).
+    // False when a corner is behind the camera or the rect is empty
+    // (crown fully off-screen) — the caller fails loudly instead of
+    // passing on an empty sample. WorldToScreenPoint y is
+    // bottom-origin, matching Texture2D.GetPixel.
+    private static bool TryCrownPixelRect(Camera cam, Bounds b, int texW, int texH,
+        out Rect rect, out string why)
+    {
+        rect = new Rect();
+        why = "";
+        Bounds crown = new Bounds(
+            new Vector3(b.center.x, b.center.y + b.size.y * 0.25f, b.center.z),
+            new Vector3(b.size.x, b.size.y * 0.5f, b.size.z));
+        if (cam.pixelWidth <= 0 || cam.pixelHeight <= 0)
+        {
+            why = "camera pixel size is " + cam.pixelWidth + "x" + cam.pixelHeight + " — cannot scale screen points to texture pixels";
+            return false;
+        }
+        float sx = (float)texW / cam.pixelWidth;
+        float sy = (float)texH / cam.pixelHeight;
+        float minX = float.MaxValue, minY = float.MaxValue;
+        float maxX = float.MinValue, maxY = float.MinValue;
+        for (int i = 0; i < 8; i++)
+        {
+            Vector3 corner = new Vector3(
+                (i & 1) == 0 ? crown.min.x : crown.max.x,
+                (i & 2) == 0 ? crown.min.y : crown.max.y,
+                (i & 4) == 0 ? crown.min.z : crown.max.z);
+            Vector3 sp = cam.WorldToScreenPoint(corner);
+            if (sp.z <= 0f)
+            {
+                why = "crown corner " + corner + " is behind the camera (z=" + sp.z.ToString("F2") + ") — crown not fully in front of the lens";
+                return false;
+            }
+            float px = sp.x * sx, py = sp.y * sy;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+        }
+        float x0 = Mathf.Clamp(minX, 0f, texW);
+        float x1 = Mathf.Clamp(maxX, 0f, texW);
+        float y0 = Mathf.Clamp(minY, 0f, texH);
+        float y1 = Mathf.Clamp(maxY, 0f, texH);
+        if (x1 - x0 < 1f || y1 - y0 < 1f)
+        {
+            why = "projected crown rect is empty (" + (x1 - x0).ToString("F1") + "x" + (y1 - y0).ToString("F1")
+                + " px) — crown fully off-screen";
+            return false;
+        }
+        rect = new Rect(x0, y0, x1 - x0, y1 - y0);
+        return true;
+    }
+
+    // Mean luminance (0.299R + 0.587G + 0.114B) of the pixels inside
+    // rect. Stride 2 on very large rects (still thousands of samples).
+    // -1 when the rect holds no pixel.
+    private static float MeanLuminance(Texture2D tex, Rect rect)
+    {
+        int x0 = Mathf.Clamp(Mathf.FloorToInt(rect.xMin), 0, tex.width - 1);
+        int x1 = Mathf.Clamp(Mathf.CeilToInt(rect.xMax), 0, tex.width);
+        int y0 = Mathf.Clamp(Mathf.FloorToInt(rect.yMin), 0, tex.height - 1);
+        int y1 = Mathf.Clamp(Mathf.CeilToInt(rect.yMax), 0, tex.height);
+        int area = (x1 - x0) * (y1 - y0);
+        int step = area > 40000 ? 2 : 1;
+        double sum = 0.0;
+        int n = 0;
+        for (int y = y0; y < y1; y += step)
+        {
+            for (int x = x0; x < x1; x += step)
+            {
+                Color c = tex.GetPixel(x, y);
+                sum += 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+                n++;
+            }
+        }
+        if (n == 0) return -1f;
+        return (float)(sum / n);
+    }
+
     // Union of every renderer bounds under go (the loader's rendered
     // bounds, same measure the normaliser scales by). False if none.
     private static bool TryRenderedBounds(GameObject go, out Bounds bounds)
@@ -346,8 +572,15 @@ public class SizeCheckTest
 
     // Same synchronous render as ScreenshotTest (Camera.Render to a
     // RenderTexture) — works in the headless CI editor.
-    private string RenderScreenshot(Camera cam, string fileName, int width, int height)
+    // PHASE 6: RenderScreenshotSampled additionally samples the mean
+    // luminance of sampleRect (TEXTURE pixels) from the Texture2D
+    // BEFORE it is destroyed, and returns it in meanLum (-1 when the
+    // rect is empty). The plain RenderScreenshot below is the
+    // no-sampling wrapper — every existing call site uses it.
+    private string RenderScreenshotSampled(Camera cam, string fileName, int width, int height,
+        Rect sampleRect, out float meanLum)
     {
+        meanLum = -1f;
         try
         {
             RenderTexture rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32);
@@ -362,6 +595,8 @@ public class SizeCheckTest
             RenderTexture.active = null;
             rt.Release();
             Object.Destroy(rt);
+            if (sampleRect.width > 0f && sampleRect.height > 0f)
+                meanLum = MeanLuminance(tex, sampleRect);
             string dir = Path.Combine(Directory.GetCurrentDirectory(), "TestScreenshots");
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, fileName);
@@ -375,5 +610,11 @@ public class SizeCheckTest
             Debug.LogWarning("Size screenshot render failed: " + e.Message);
             return null;
         }
+    }
+
+    private string RenderScreenshot(Camera cam, string fileName, int width, int height)
+    {
+        float unused;
+        return RenderScreenshotSampled(cam, fileName, width, height, new Rect(0f, 0f, 0f, 0f), out unused);
     }
 }

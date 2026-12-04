@@ -354,6 +354,17 @@ public class VillageBuilder : MonoBehaviour
     // do not change its semantics). Signalled by a "CoreReady" GameObject,
     // like ModelsLoaded.
     public static bool CoreReady;
+    // PHASE 6 — STREAMING-ORDER TIMESTAMPS. Time.realtimeSinceStartup
+    // values, set on the main thread at the three ordering milestones,
+    // so a test can prove the gate opened while the STREAM group was
+    // still running WITHOUT polling timing (racy). -1 = milestone not
+    // reached yet (e.g. the watchdog cut the build short before the
+    // STREAM group started). Reset in Awake alongside CoreReady — the
+    // statics survive a scene reload (GAME OVER -> DOBARA KHELO), so
+    // a stale value from the previous playthrough must never be read.
+    public static float CoreReadyTime = -1f;
+    public static float StreamStartTime = -1f;
+    public static float StreamEndTime = -1f;
     // PHASE 3 — LOAD PIPELINE. Bounded concurrency for the parallel build
     // groups (see RunParallelSteps): at most this many LoadModel
     // coroutines interleave at once. _loadStepTimes collects per-step
@@ -436,6 +447,9 @@ public class VillageBuilder : MonoBehaviour
         // Each step is isolated: one failing step must not kill the village.
         AllModelsLoaded = false;
         CoreReady = false;
+        CoreReadyTime = -1f;
+        StreamStartTime = -1f;
+        StreamEndTime = -1f;
         // Freeze fix: arm the build deadline and the per-model progress
         // display (so the player sees models loading, not a frozen
         // "Building..." line).
@@ -623,11 +637,15 @@ public class VillageBuilder : MonoBehaviour
             RunStep("Field", BuildField);
             if (buildFinished) yield break;
             // STREAM group — distant content. Independent steps, same cap.
+            // PHASE 6: timestamp the group so StreamingTest can prove the
+            // gate opened while streaming was still in progress.
+            StreamStartTime = Time.realtimeSinceStartup;
             yield return RunParallelSteps("Stream",
                 new string[] { "JungleAndFences", "Props", "NewModels" },
                 new System.Func<System.Collections.IEnumerator>[]
                     { BuildJungleAndFencesAsync, BuildPropsAsync, BuildNewModelsAsync },
                 kMaxConcurrentLoads);
+            StreamEndTime = Time.realtimeSinceStartup;
             if (buildFinished) yield break;
             // VILLAGE EXPANSION (DESIGN.md §10.1): after NewModels (every
             // clone source — houses, handpump, lantern, animals, basket /
@@ -759,6 +777,7 @@ public class VillageBuilder : MonoBehaviour
         // assembly cannot reference game classes, so it polls for this
         // GameObject).
         CoreReady = true;
+        CoreReadyTime = Time.realtimeSinceStartup;
         GameObject coreSignal = new GameObject("CoreReady");
         coreSignal.transform.SetParent(villageRoot, false);
         // Shader pre-warm BEFORE input opens: one explicit full render of
@@ -3414,16 +3433,28 @@ public class VillageBuilder : MonoBehaviour
                 foreach (Material m in r.sharedMaterials)
                     if (m != null) m.enableInstancing = true;
         }
+        // PHASE 6 — RING CHUNKING. The player is already moving when this
+        // runs (the core gate opened before the STREAM group), so the whole
+        // ring landing in one main-thread burst was a hitch. Yield one
+        // frame every 8 clones. ringIndex counts CloneRingTree CALLS
+        // (it increments even for keep-out skips), so the chunk boundary
+        // is deterministic; positions, order, scales, keep-outs and names
+        // are exactly as before. 72 calls total (36 ring 1 + 36 ring 2).
         int ringIndex = 0;
+        Debug.Log("[Village] Ring streaming start: 72 clone slots, 8 per frame");
         for (int x = -20; x <= 20; x += 4)
         {
             CloneRingTree(ringSources, ringIndex++, new Vector3(x, 0f, -21f));
+            if (ringIndex % 8 == 0) yield return null;
             CloneRingTree(ringSources, ringIndex++, new Vector3(x, 0f, 21f));
+            if (ringIndex % 8 == 0) yield return null;
         }
         for (int z = -16; z <= 16; z += 5)
         {
             CloneRingTree(ringSources, ringIndex++, new Vector3(-21f, 0f, z));
+            if (ringIndex % 8 == 0) yield return null;
             CloneRingTree(ringSources, ringIndex++, new Vector3(21f, 0f, z));
+            if (ringIndex % 8 == 0) yield return null;
         }
         // ROUND 5b: second, sparser ring at ~30 m — cheap horizon
         // dressing. The first ring sits at 21 m and beyond it the bare
@@ -3436,14 +3467,19 @@ public class VillageBuilder : MonoBehaviour
         {
             float j = ((ringIndex % 3) - 1) * 1.5f;
             CloneRingTree(ringSources, ringIndex++, new Vector3(x, 0f, -30f + j));
+            if (ringIndex % 8 == 0) yield return null;
             CloneRingTree(ringSources, ringIndex++, new Vector3(x, 0f, 30f - j));
+            if (ringIndex % 8 == 0) yield return null;
         }
         for (int z = -24; z <= 24; z += 8)
         {
             float j = ((ringIndex % 3) - 1) * 1.5f;
             CloneRingTree(ringSources, ringIndex++, new Vector3(-30f + j, 0f, z));
+            if (ringIndex % 8 == 0) yield return null;
             CloneRingTree(ringSources, ringIndex++, new Vector3(30f - j, 0f, z));
+            if (ringIndex % 8 == 0) yield return null;
         }
+        Debug.Log("[Village] Ring streaming done: " + ringIndex + " clone slots");
 
         // The far sources were only templates for the ring clones.
         if (mangoFar != null) mangoFar.SetActive(false);
@@ -3589,11 +3625,24 @@ public class VillageBuilder : MonoBehaviour
     // keep-out, the dock at (-7, 19), is gone with the dock — Phase 4.)
     private void CloneRingTree(GameObject[] sources, int index, Vector3 pos)
     {
+        // PHASE 6 — HOUSE_7/8 WEST CLEARING. The ring-1 west line
+        // (x=-21) runs 0.46-1.7 m from the west walls of House_7
+        // (-20.54) and House_8 (-20.36), and the mango crowns
+        // (~4.6-5.2 m radius) overhang both houses' west faces down to
+        // ~1 m — the hero-scale shot (shot 21) photographed leaves, and
+        // the player walking to House_7's west side walks INTO the
+        // crown. Skip the three west ring-1 clones whose crowns
+        // overhang the houses ((-21,9), (-21,4), (-21,-1)); r=2.0
+        // skips exactly those positions (neighbours on the line are
+        // 5 m away, ring 2 is 7.5+ m away). A clearing behind the two
+        // western houses, not a gap in the jungle — the ring still
+        // reads as a wall.
         Vector3[] keepOut = new Vector3[]
         {
             new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f),
+            new Vector3(-21f, 0f, 9f), new Vector3(-21f, 0f, 4f), new Vector3(-21f, 0f, -1f),
         };
-        float[] keepOutR = new float[] { 3.5f, 4.5f };
+        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f };
         for (int k = 0; k < keepOut.Length; k++)
         {
             float dx = pos.x - keepOut[k].x, dz = pos.z - keepOut[k].z;
