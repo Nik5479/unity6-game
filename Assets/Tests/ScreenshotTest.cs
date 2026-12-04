@@ -833,12 +833,35 @@ public class ScreenshotTest
         cam.transform.position = new Vector3(8f, 5f, 2f);
         cam.transform.LookAt(new Vector3(-6f, 8f, -20f));
         yield return null;
+        // PHASE 4 FIXUP: halo diag at night2 capture — the CI log must
+        // prove whether the MoonGlow object is live, enabled and
+        // visible (Phase 4 failed silently: the object existed but
+        // nothing rendered).
+        LogMoonGlowDiag("night2", cam);
         string shot4 = RenderScreenshot(cam, "main-scene-night2.png", 1280, 720);
-        cam.transform.position = savedPos;
-        cam.transform.rotation = savedRot;
-        if (follow2 != null) follow2.enabled = true;
         Assert.IsNotNull(shot4, "Night angle-2 screenshot failed to render");
         Assert.IsTrue(File.Exists(shot4), "Night angle-2 screenshot file missing: " + shot4);
+
+        // PHASE 4 FIXUP (2026-12-04): standalone moon-halo test. Shoot
+        // the moon close-up, sample the pixels, and FAIL if the halo
+        // ring is not brighter than the sky — a silent invisible halo
+        // must not pass again. Camera 22 m south of the moon, level
+        // with it, so the 23 m quad fills the frame and the 7.3 m disc
+        // sits centred.
+        Behaviour followHalo = cam.GetComponent("CameraFollow") as Behaviour;
+        if (followHalo != null) followHalo.enabled = false;
+        cam.transform.position = new Vector3(0f, 19f, -8f);
+        cam.transform.LookAt(new Vector3(-16f, 19f, -24f));
+        yield return null;
+        yield return null; // let Update() billboard the glow quad at the camera
+        LogMoonGlowDiag("halo-shot", cam);
+        string shotHalo = RenderScreenshot(cam, "moon-halo.png", 1280, 720);
+        Assert.IsNotNull(shotHalo, "Moon halo screenshot failed to render");
+        Assert.IsTrue(File.Exists(shotHalo), "Moon halo screenshot file missing: " + shotHalo);
+        AssertMoonHaloPixels(shotHalo, cam);
+        cam.transform.position = savedPos;
+        cam.transform.rotation = savedRot;
+        if (followHalo != null) followHalo.enabled = true;
 
         // VILLAGE EXPANSION (DESIGN §9), shot 20: lane night — down the
         // north lane (Lane B) at night, the new houses + lamp posts in
@@ -861,8 +884,105 @@ public class ScreenshotTest
         Assert.IsNotNull(shot20, "Screenshot 20 (lane night) failed to render");
         Assert.IsTrue(File.Exists(shot20), "Screenshot 20 file missing: " + shot20);
 
-        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shot20);
+        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20);
         yield return null;
+    }
+
+    // Phase 4 fixup (2026-12-04): MoonGlow halo diag — logged at
+    // night2 capture so the CI log proves whether the halo object is
+    // actually live, enabled and visible (the Phase 4 failure was
+    // silent: the object existed but nothing rendered). The Moon disc
+    // is logged as a control — it renders, so any difference between
+    // the two rows points at the halo's own setup.
+    private void LogMoonGlowDiag(string tag, Camera cam)
+    {
+        GameObject glow = GameObject.Find("MoonGlow");
+        GameObject moon = GameObject.Find("Moon");
+        if (glow == null)
+        {
+            Debug.Log("[Test] MoonGlowDiag " + tag + ": MoonGlow NOT FOUND");
+        }
+        else
+        {
+            Renderer r = glow.GetComponent<Renderer>();
+            Material m = (r != null && r.sharedMaterial != null) ? r.sharedMaterial : null;
+            Debug.Log("[Test] MoonGlowDiag " + tag
+                + ": activeSelf=" + glow.activeSelf
+                + " activeInHierarchy=" + glow.activeInHierarchy
+                + " renderer=" + (r == null ? "null" : ("enabled=" + r.enabled + " isVisible=" + r.isVisible))
+                + " shader=" + (m == null || m.shader == null ? "null" : m.shader.name)
+                + " queue=" + (m == null ? -1 : m.renderQueue)
+                + " _Cull=" + (m == null || !m.HasProperty("_Cull") ? "n/a" : m.GetFloat("_Cull").ToString("F0"))
+                + " _Surface=" + (m == null || !m.HasProperty("_Surface") ? "n/a" : m.GetFloat("_Surface").ToString("F0"))
+                + " mainTex=" + (m == null ? "n/a" : (m.mainTexture != null).ToString())
+                + " pos=" + glow.transform.position
+                + " scale=" + glow.transform.localScale
+                + " camPos=" + (cam == null ? "null" : cam.transform.position.ToString()));
+        }
+        if (moon == null)
+        {
+            Debug.Log("[Test] MoonGlowDiag " + tag + ": Moon NOT FOUND (control)");
+        }
+        else
+        {
+            Renderer r = moon.GetComponent<Renderer>();
+            Debug.Log("[Test] MoonGlowDiag " + tag + ": Moon(control) activeSelf=" + moon.activeSelf
+                + " activeInHierarchy=" + moon.activeInHierarchy
+                + " renderer=" + (r == null ? "null" : ("enabled=" + r.enabled + " isVisible=" + r.isVisible))
+                + " pos=" + moon.transform.position);
+        }
+    }
+
+    // Samples the moon-halo screenshot: disc centre (must be bright),
+    // halo ring at 1.8x disc radius in 4 diagonal directions (must be
+    // brighter than the sky), sky from the top corners + mid edges
+    // (median — robust against a lit window/lamp sneaking into one
+    // sample). The halo colour is (0.7,0.75,0.95,0.55) over a dark
+    // night sky, so the ring should clear the sky by a wide margin;
+    // the +0.08 bar is deliberately loose — this assert catches a
+    // missing halo, not a dim one.
+    private void AssertMoonHaloPixels(string pngPath, Camera cam)
+    {
+        GameObject moon = GameObject.Find("Moon");
+        Assert.IsNotNull(moon, "Moon missing for halo pixel check");
+        byte[] bytes = File.ReadAllBytes(pngPath);
+        Texture2D tex = new Texture2D(2, 2);
+        Assert.IsTrue(tex.LoadImage(bytes), "Could not load moon-halo.png for pixel sampling");
+        int w = tex.width, h = tex.height;
+        Vector3 sp = cam.WorldToScreenPoint(moon.transform.position);
+        Assert.IsTrue(sp.z > 0f, "Moon behind camera in halo shot");
+        float dist = Vector3.Distance(cam.transform.position, moon.transform.position);
+        float discR = Mathf.Atan(3.65f / dist) / (cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * (h * 0.5f);
+        float cx = sp.x, cy = sp.y;
+        float disc = SampleLum(tex, (int)cx, (int)cy);
+        float ring = 0f;
+        float rOff = discR * 1.8f;
+        ring += SampleLum(tex, (int)(cx + rOff * 0.7071f), (int)(cy + rOff * 0.7071f));
+        ring += SampleLum(tex, (int)(cx - rOff * 0.7071f), (int)(cy + rOff * 0.7071f));
+        ring += SampleLum(tex, (int)(cx + rOff * 0.7071f), (int)(cy - rOff * 0.7071f));
+        ring += SampleLum(tex, (int)(cx - rOff * 0.7071f), (int)(cy - rOff * 0.7071f));
+        ring /= 4f;
+        float[] sky = new float[]
+        {
+            SampleLum(tex, 60, h - 60), SampleLum(tex, w - 60, h - 60),
+            SampleLum(tex, 60, h / 2), SampleLum(tex, w - 60, h / 2)
+        };
+        System.Array.Sort(sky);
+        float skyMed = (sky[1] + sky[2]) * 0.5f;
+        Debug.Log("[Test] MoonHaloPixels disc=" + disc.ToString("F3")
+            + " ring=" + ring.ToString("F3") + " skyMed=" + skyMed.ToString("F3")
+            + " discRpx=" + discR.ToString("F0") + " centre=(" + cx.ToString("F0") + "," + cy.ToString("F0") + ")");
+        Object.Destroy(tex);
+        Assert.IsTrue(disc > 0.4f, "Moon disc not bright in halo shot (disc=" + disc.ToString("F3") + ")");
+        Assert.IsTrue(ring > skyMed + 0.08f, "Moon halo NOT rendering: ring=" + ring.ToString("F3") + " sky=" + skyMed.ToString("F3"));
+    }
+
+    private float SampleLum(Texture2D tex, int x, int y)
+    {
+        x = Mathf.Clamp(x, 0, tex.width - 1);
+        y = Mathf.Clamp(y, 0, tex.height - 1);
+        Color c = tex.GetPixel(x, y);
+        return 0.299f * c.r + 0.587f * c.g + 0.114f * c.b;
     }
 
     // Synchronous screenshot: renders the camera into a RenderTexture and

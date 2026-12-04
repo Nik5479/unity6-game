@@ -1765,7 +1765,12 @@ public class VillageBuilder : MonoBehaviour
             m.SetInt("_ZWrite", 0);
             m.DisableKeyword("_ALPHATEST_ON");
             m.EnableKeyword("_ALPHABLEND_ON");
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            // Phase 4 fixup: set the base colour explicitly too — m.color
+            // maps to "_Color", which URP Lit does not define, so the
+            // glow colour must also be written to "_BaseColor".
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", color);
             if (doubleSided) m.SetFloat("_Cull", 0f);
             if (fogImmune)
             {
@@ -1801,12 +1806,16 @@ public class VillageBuilder : MonoBehaviour
             new Vector2(1f, 1f),
             new Vector2(0f, 1f)
         };
-        // NOTE: winding left as the original (front face -Z). A flip
-        // to +Z made the MoonGlow halo visible but ALSO turned the
-        // moon disc DARK (the halo quad at the same position interferes
-        // with the disc); the disc is a pale moon only with the
-        // original winding, so the halo stays culled from the south.
-        m.triangles = new int[] { 0, 2, 1, 0, 3, 2 };
+        // NOTE (Phase 4 fixup 2026-12-04): winding flipped to +Z (was
+        // -Z). Every glow quad is billboarded toward the camera with
+        // LookAt, which points the quad's +Z at the camera — so a -Z
+        // front face showed the camera the BACK face and was culled
+        // (the MoonGlow halo never rendered, even with _Cull 0). The
+        // old note's "flip made the moon disc DARK" predates the
+        // Phase 4 disc fix (closer disc + emission 2.5 beats the fog);
+        // CI night2 + the new moon-halo test prove the disc stays
+        // bright with the flip in.
+        m.triangles = new int[] { 0, 1, 2, 0, 2, 3 };
         m.RecalculateNormals();
         return m;
     }

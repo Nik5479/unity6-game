@@ -254,6 +254,73 @@ public static class GltfModelLoader
         m.SetOverrideTag("RenderType", "Opaque");
     }
 
+    // Phase 4 fixup (2026-12-04): converts a low-specular spec-gloss
+    // material to URP Lit. The diffuse texture lives in the
+    // "diffuseTexture" property of glTFast's Shader Graph
+    // "glTF-pbrSpecularGlossiness" material — NOT in "baseColorTexture"
+    // (that is the metallic-roughness property) and NOT in mainTexture
+    // (Shader Graph materials have no _MainTex, so mainTexture is null
+    // and the old branch always fell through to the specular bump,
+    // which changed nothing visible — the banyan stayed black through
+    // Phase 4). diffuseFactor is the _BaseColor. alphaMode MASK
+    // (glTFast renderQueue 2450) becomes alpha-cutout at 0.5 — the
+    // banyan's leaf/branch/vine textures are binary-alpha cutouts
+    // (opaque texels green/brown, the rest alpha 0), verified by
+    // decoding the KTX2 textures. Opaque materials get plain Lit.
+    // URP Lit ignores COLOR_0 vertex colours, so the green comes from
+    // the diffuse texture itself, not the vertex colours.
+    private static void ConvertSpecGlossToLit(Material m)
+    {
+        Shader lit = GetUrpLitShader();
+        if (lit == null) return;
+        Texture baseTex = m.HasProperty("diffuseTexture") ? m.GetTexture("diffuseTexture") : null;
+        if (baseTex == null) baseTex = m.mainTexture; // fallback: URP Lit _BaseMap
+        Color baseCol = m.HasProperty("diffuseFactor") ? m.GetColor("diffuseFactor") : Color.white;
+        Texture normTex = m.HasProperty("normalTexture") ? m.GetTexture("normalTexture") : null;
+        Texture occTex = m.HasProperty("occlusionTexture") ? m.GetTexture("occlusionTexture") : null;
+        float gloss = m.HasProperty("glossinessFactor") ? m.GetFloat("glossinessFactor") : 1f;
+        bool cutout = m.renderQueue == 2450; // glTFast AlphaTest queue (alphaMode MASK)
+        bool transparent = m.renderQueue >= 3000;
+        m.shader = lit;
+        if (baseTex != null) m.SetTexture("_BaseMap", baseTex);
+        m.SetColor("_BaseColor", baseCol);
+        if (normTex != null) m.SetTexture("_BumpMap", normTex);
+        if (occTex != null) m.SetTexture("_OcclusionMap", occTex);
+        m.SetFloat("_Metallic", 0f);
+        m.SetFloat("_Smoothness", Mathf.Clamp01(gloss));
+        m.SetFloat("_Cull", 0f); // double-sided (leaf cards / bark are single-sided)
+        if (cutout)
+        {
+            m.SetFloat("_Surface", 0f);
+            m.SetFloat("_AlphaClip", 1f);
+            m.SetFloat("_Cutoff", 0.5f);
+            m.SetFloat("_ZWrite", 1f);
+            m.renderQueue = 2450;
+            m.EnableKeyword("_ALPHATEST_ON");
+            m.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.SetOverrideTag("RenderType", "Opaque");
+        }
+        else if (transparent)
+        {
+            m.SetFloat("_Surface", 1f);
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetFloat("_AlphaClip", 0f);
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.DisableKeyword("_ALPHATEST_ON");
+            m.SetOverrideTag("RenderType", "Transparent");
+        }
+        else
+        {
+            m.SetFloat("_Surface", 0f);
+            m.SetFloat("_ZWrite", 1f);
+            m.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.DisableKeyword("_ALPHATEST_ON");
+            m.SetOverrideTag("RenderType", "Opaque");
+        }
+    }
+
     // Loads one model. onDone(holder) — holder is null on failure.
     // Never throws. The load is sequential per call; callers yield on it.
     // respectDeadline (default true): false lets a post-build load run
@@ -497,48 +564,41 @@ public static class GltfModelLoader
                         // Spec-gloss materials whose specularFactor is ~black
                         // render pure black under URP (the Shader Graph's
                         // spec-gloss path ties visible brightness to the
-                        // specular colour — the pointed thatch hut, specular
-                        // [0,0,0], renders as a black pyramid, while trees
-                        // with specular [1,1,1] render fine). Convert the
-                        // black-specular ones to URP Lit with the equivalent
-                        // PBR setup (diffuse map+colour, metallic 0,
-                        // smoothness = glossiness, spec colour = specular).
+                        // specular colour — trees with specular [1,1,1]
+                        // render fine). Convert the black-specular ones to
+                        // URP Lit (diffuse map+colour, metallic 0,
+                        // smoothness = glossiness).
+                        // Phase 4 fixup (2026-12-04): the ONLY spec-gloss
+                        // files in the repo are the two banyans (hero +
+                        // _far) — all 7 materials each, specularFactor
+                        // exactly [0.05,0.05,0.05], diffuseTexture present
+                        // on every one (KHR_materials_pbrSpecularGlossiness
+                        // diffuseTexture — Phase 4 checked baseColorTexture
+                        // only, which is the metallic-roughness property
+                        // and is absent here). The old code branched on
+                        // m.mainTexture, which is null for Shader Graph
+                        // materials (no _MainTex), so it always took the
+                        // specular-bump path — and SetVector
+                        // ("specularFactor", 1) changed nothing visible
+                        // (banyan identical in Phase 4, diff 0.10). Branch
+                        // on the real diffuse texture now.
                         Vector4 spec = m.HasProperty("specularFactor")
                             ? m.GetVector("specularFactor") : new Vector4(1f, 1f, 1f, 1f);
                         float specMax = Mathf.Max(Mathf.Max(spec.x, spec.y), spec.z);
-                        // Phase 4: "<= 0.05f" (was "< 0.05f") — the banyan's
-                        // seven materials all carry specularFactor exactly
-                        // [0.05, 0.05, 0.05] and missed the fix, rendering
-                        // black. But the banyan has NO diffuse texture:
-                        // its colour lives in COLOR_0 vertex colours, which
-                        // URP Lit cannot read — a blind conversion would
-                        // render it flat white. So the fix branches: with
-                        // a diffuse texture, convert to URP Lit as before
-                        // (thatch hut); without one, keep the Shader Graph
-                        // spec-gloss shader (which reads COLOR_0) and
-                        // raise the specular factor to 1 — the Shader
-                        // Graph path ties visible brightness to the
-                        // specular colour, and trees with specular
-                        // [1,1,1] render fine.
                         if (specMax <= 0.05f)
                         {
-                            Texture diffTex = m.mainTexture;
+                            Texture diffTex = m.HasProperty("diffuseTexture")
+                                ? m.GetTexture("diffuseTexture") : null;
+                            if (diffTex == null) diffTex = m.mainTexture;
+                            Debug.Log("[Gltf] SpecGlossFix " + fileName + " mat=" + m.name
+                                + " specMax=" + specMax.ToString("F3")
+                                + " diffuseTexture=" + (m.HasProperty("diffuseTexture") && m.GetTexture("diffuseTexture") != null)
+                                + " mainTexture=" + (m.mainTexture != null)
+                                + " queue=" + m.renderQueue
+                                + " -> " + (diffTex != null ? "ConvertSpecGlossToLit" : "spec-bump"));
                             if (diffTex != null)
                             {
-                                Shader lit = GetUrpLitShader();
-                                if (lit != null)
-                                {
-                                    Color diffCol = m.color;
-                                    float gloss = m.HasProperty("glossinessFactor")
-                                        ? m.GetFloat("glossinessFactor") : 1f;
-                                    m.shader = lit;
-                                    m.SetTexture("_BaseMap", diffTex);
-                                    m.SetColor("_BaseColor", diffCol);
-                                    m.SetFloat("_Metallic", 0f);
-                                    m.SetFloat("_Smoothness", Mathf.Clamp01(gloss));
-                                    m.SetColor("_SpecColor", new Color(spec.x, spec.y, spec.z, 1f));
-                                    m.SetFloat("_Cull", 0f); // double-sided (the thatch hut is)
-                                }
+                                ConvertSpecGlossToLit(m);
                             }
                             else
                             {
