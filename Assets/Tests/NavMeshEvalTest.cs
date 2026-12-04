@@ -135,6 +135,13 @@ public class NavMeshEvalTest
         }
 
         NavMeshBuildSettings settings = NavMesh.CreateSettings();
+        // FIXUP 2 (2026-12-04): CreateSettings() returns a NEW, positive,
+        // unique agentTypeID (Unity 6000.5 docs) — NOT 0. SamplePosition /
+        // CalculatePath with no agent-type argument query the DEFAULT
+        // agent type (0), so the first run baked the mesh under a fresh
+        // ID and every probe read "off mesh" (0/12) even though the bake
+        // succeeded. Bake for agent type 0 so the default queries see it.
+        settings.agentTypeID = 0;
         settings.agentRadius = 0.45f; // matches the A* probe radius
         settings.agentHeight = 1.8f;
         settings.agentClimb = 0.45f; // matches PlayerController.StepUp
@@ -286,7 +293,7 @@ public class NavMeshEvalTest
         System.Type npcType = FindType("NpcRoutine");
         if (npcType != null)
         {
-            foreach (Object o in Object.FindObjectsOfType(npcType))
+            foreach (Object o in Object.FindObjectsByType(npcType, FindObjectsSortMode.None))
             {
                 Component c = o as Component;
                 if (c == null) continue;
@@ -304,7 +311,7 @@ public class NavMeshEvalTest
         System.Type roamType = FindType("AnimalRoam");
         if (roamType != null)
         {
-            foreach (Object o in Object.FindObjectsOfType(roamType))
+            foreach (Object o in Object.FindObjectsByType(roamType, FindObjectsSortMode.None))
             {
                 Component c = o as Component;
                 if (c == null) continue;
