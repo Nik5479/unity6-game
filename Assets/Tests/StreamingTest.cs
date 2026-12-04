@@ -20,9 +20,9 @@ using UnityEngine.TestTools;
 ///       streaming was still in progress (the player was moving while
 ///       the ring + landmarks streamed in);
 ///   (c) ring-clone count (GameObjects named "*_Ring") is > 40 at
-///       ModelsLoaded — the ring actually arrived. Exact count is 66:
-///       72 CloneRingTree calls minus 6 keep-out skips ((0,21) gate,
-///       (21,9) + (21,14) temple, (-21,9) + (-21,4) + (-21,-1)
+///       ModelsLoaded — the ring actually arrived. Exact count is 65:
+///       72 CloneRingTree calls minus 7 keep-out skips ((0,21) gate,
+///       (21,9) + (21,14) temple, (-21,9) + (-21,4) + (-21,-1) + (-21,14)
 ///       House_7/8 west clearing, Phase 6). The > 40 bar leaves margin for a
 ///       failed far-variant fallback (hero trees still clone);
 ///   (d) Temple exists at ModelsLoaded — a STREAM-group landmark
@@ -102,9 +102,9 @@ public class StreamingTest
         {
             if (tr.name.EndsWith("_Ring")) ringClones++;
         }
-        Debug.Log("[StreamingTest] Ring clones at ModelsLoaded: " + ringClones + " (expected 66)");
+        Debug.Log("[StreamingTest] Ring clones at ModelsLoaded: " + ringClones + " (expected 65)");
         Assert.Greater(ringClones, 40,
-            "Too few ring clones at full build (" + ringClones + ", expected 66) — the jungle ring did not stream in");
+            "Too few ring clones at full build (" + ringClones + ", expected 65) — the jungle ring did not stream in");
 
         // (d) A STREAM-group landmark is present at full build.
         Assert.IsNotNull(GameObject.Find("Temple"),

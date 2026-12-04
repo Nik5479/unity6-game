@@ -3637,12 +3637,20 @@ public class VillageBuilder : MonoBehaviour
         // 5 m away, ring 2 is 7.5+ m away). A clearing behind the two
         // western houses, not a gap in the jungle — the ring still
         // reads as a wall.
+        // PHASE 6 FIXUP (2026-12-05, CI run 47416580173 attempt 2):
+        // the (-21,14) ring-1 mango ALSO covers House_7's NW top
+        // corner — its LIVE radius is 5.83 m (the yaw-rotated AABB
+        // inflates the crown ~30% over the unrotated GLB measure), so
+        // the corner ray's closest approach (4.72 m) is inside it at
+        // every standoff. Skip it too; the west camera at camDist 4.2
+        // then clears ring 2 (6.76 m > 5.87 m) and the shot is taken.
         Vector3[] keepOut = new Vector3[]
         {
             new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f),
             new Vector3(-21f, 0f, 9f), new Vector3(-21f, 0f, 4f), new Vector3(-21f, 0f, -1f),
+            new Vector3(-21f, 0f, 14f),
         };
-        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f };
+        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f };
         for (int k = 0; k < keepOut.Length; k++)
         {
             float dx = pos.x - keepOut[k].x, dz = pos.z - keepOut[k].z;
