@@ -123,6 +123,37 @@ public class NavMeshEvalTest
                 // rooftop/canopy contamination probes below.
             });
         }
+        // FIXUP 4 (2026-12-04): the GROUND is not under Village — it is a
+        // scene ROOT object (Main.unity fileID 300, a Unity Plane primitive),
+        // so the Village-only inventory above never sees it. Runs 47395882220
+        // and 47399949959 baked 842 prop sources and NO ground, so the baked
+        // mesh had (near-)zero walkable area and every probe read off-mesh
+        // (0/12) — a test-coverage gap, not a bake finding. Add the ground's
+        // MeshFilter as a source so the bake is actually measured.
+        GameObject groundGO = GameObject.Find("Ground");
+        if (groundGO != null)
+        {
+            MeshFilter groundMF = groundGO.GetComponent<MeshFilter>();
+            if (groundMF != null && groundMF.sharedMesh != null && groundMF.sharedMesh.isReadable)
+            {
+                sources.Add(new NavMeshBuildSource
+                {
+                    shape = NavMeshBuildSourceShape.Mesh,
+                    sourceObject = groundMF.sharedMesh,
+                    transform = groundMF.transform.localToWorldMatrix,
+                    area = 0,
+                });
+                Debug.Log("[NavMeshEval] Ground added as bake source: " + groundMF.sharedMesh.name);
+            }
+            else
+            {
+                Debug.LogWarning("[NavMeshEval] Ground found but has no readable mesh — bake will have no ground");
+            }
+        }
+        else
+        {
+            Debug.LogWarning("[NavMeshEval] Ground object not found — bake will have no ground");
+        }
         Debug.Log("[NavMeshEval] Bake sources: " + sources.Count + " meshes"
             + " (skipped out-of-bounds=" + skippedOutOfBounds
             + " no-mesh=" + skippedNoMesh
