@@ -83,7 +83,25 @@ public class JoystickStickTest
         Assert.IsNotNull(knobRect, "Joystick knob (child 0) has no RectTransform");
 
         Vector2 dragOffset = new Vector2(30f, 20f);
-        Vector2 expectedValue = dragOffset / radius;
+        // FIXUP 3 (2026-12-04): the expectation must be computed in the
+        // joystick's LOCAL space, not screen px. VirtualJoystick converts
+        // the event through RectTransformUtility.ScreenPointToLocalPoint-
+        // InRectangle — at CI's 640x480 the canvas scale factor is < 1,
+        // so the local offset is LARGER than the screen offset (30,20)
+        // becomes ~47,31 local, magnitude ~56 > radius 55, and the code
+        // correctly normalises it to (0.83, 0.55). The first version of
+        // this test expected dragOffset / radius = (0.55, 0.36) and
+        // failed at line 100 — the CODE was right, the expectation was
+        // in the wrong coordinate space. Compute the expectation with
+        // the same conversion + the same clamp/dead-zone rules as the
+        // code, so the assert holds at any screen size / scale factor.
+        Vector2 dragLocal;
+        RectTransformUtility.ScreenPointToLocalPointInRectangle(
+            joyRect, centre + dragOffset, null, out dragLocal);
+        Vector2 expectedValue = dragLocal / radius;
+        if (expectedValue.sqrMagnitude > 1f) expectedValue.Normalize();
+        if (expectedValue.magnitude < 0.15f) expectedValue = Vector2.zero;
+        Vector2 expectedKnob = expectedValue * radius;
 
         // (0) Starts centred.
         Assert.AreEqual(Vector2.zero, (Vector2)valueProp.GetValue(joy, null),
@@ -103,9 +121,11 @@ public class JoystickStickTest
         Assert.AreEqual(expectedValue.y, value.y, 0.05f,
             "Joystick Value.y wrong after drag (got " + value.y.ToString("F2")
             + ", expected ~" + expectedValue.y.ToString("F2") + ")");
-        Assert.AreEqual(dragOffset.x, knobRect.anchoredPosition.x, 1f,
+        // Knob sits at Value * radius (local space) — compare against
+        // the same local-space expectation, not the screen drag offset.
+        Assert.AreEqual(expectedKnob.x, knobRect.anchoredPosition.x, 1f,
             "Knob did not follow the drag (x " + knobRect.anchoredPosition.x.ToString("F1") + ")");
-        Assert.AreEqual(dragOffset.y, knobRect.anchoredPosition.y, 1f,
+        Assert.AreEqual(expectedKnob.y, knobRect.anchoredPosition.y, 1f,
             "Knob did not follow the drag (y " + knobRect.anchoredPosition.y.ToString("F1") + ")");
 
         // (b) M7: pointer EXIT (finger slides off the disc) resets.
