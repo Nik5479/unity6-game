@@ -1119,7 +1119,10 @@ public class VillageBuilder : MonoBehaviour
         // 10 m Plane at scale 50 = 500 m across, so the old 5x5 tiling
         // stretched one mud tile over 100 m and the ground read as flat
         // beige. 200x200 = 2.5 m per tile, the mud photo's real scale.
-        if (matGround == null) matGround = MakeMat("GroundMud", LoadTex("ground_mud"), new Color(0.85f, 0.78f, 0.68f), 0.05f, new Vector2(200f, 200f));
+        // PHASE 2 (2026-12-04): "ground_mud" was the deleted duplicate
+        // of brown_mud_leaves_01_diff_1k.jpg — the fallback now names
+        // the surviving twin.
+        if (matGround == null) matGround = MakeMat("GroundMud", LoadTex("brown_mud_leaves_01_diff_1k"), new Color(0.85f, 0.78f, 0.68f), 0.05f, new Vector2(200f, 200f));
         if (matPlaster == null) matPlaster = MakeMat("WallPlaster", LoadTex("wall_plaster"), new Color(0.92f, 0.85f, 0.72f), 0.15f, new Vector2(2f, 1.5f));
         if (matWood == null) matWood = MakeMat("WoodPlanks", LoadTex("wood_planks"), new Color(0.75f, 0.6f, 0.42f), 0.3f, new Vector2(1f, 1f));
         if (matRoof == null) matRoof = MakeMat("RoofTiles", LoadTex("roof_tiles"), new Color(0.95f, 0.8f, 0.62f), 0.25f, new Vector2(3f, 2f));
@@ -1129,7 +1132,7 @@ public class VillageBuilder : MonoBehaviour
         // Safety net: re-assign textures by name if a loaded .mat lost its reference.
         // Ground tiling 200 (see above): the .mat asset itself is also
         // re-tiled to 200, so the plane is sharp even before this runs.
-        AssignTex(matGround, "ground_mud", new Vector2(200f, 200f));
+        AssignTex(matGround, "brown_mud_leaves_01_diff_1k", new Vector2(200f, 200f));
         AssignTex(matPlaster, "wall_plaster", new Vector2(2f, 1.5f));
         AssignTex(matWood, "wood_planks", new Vector2(1f, 1f));
         AssignTex(matRoof, "roof_tiles", new Vector2(3f, 2f));
