@@ -95,11 +95,16 @@ public class NavMeshEvalTest
         Assert.Greater(totalTris, 100000, "Village has too few triangles (" + totalTris + ") — did the models load?");
 
         // ---- (b) bake attempt ----
-        // Bake bounds: the village proper (x/z ±26, y 0..16). The 30 m
+        // Bake bounds: the village proper (x/z ±26, y -1..16). The 30 m
         // second ring and the hidden far templates at (0,0,-80) fall
         // outside and are skipped by the renderer-bounds pre-filter
         // below — they are horizon dressing, not walkable village.
-        Bounds bakeBounds = new Bounds(new Vector3(0f, 8f, 0f), new Vector3(52f, 16f, 52f));
+        // FIXUP 5 (2026-12-04): the floor is y=-1, NOT y=0. The Ground
+        // plane sits at y=-0.05 (Main.unity fileID 301) — 5 cm BELOW a
+        // y=0 floor, so run 47404093788 clipped it out of the bake even
+        // after fixup 4 added it as a source, and the probes read 0/12
+        // a third time. A 1 m margin below the ground puts it inside.
+        Bounds bakeBounds = new Bounds(new Vector3(0f, 7.5f, 0f), new Vector3(52f, 17f, 52f));
         var sources = new List<NavMeshBuildSource>();
         int skippedOutOfBounds = 0, skippedNoMesh = 0;
         foreach (MeshFilter mf in filters)
