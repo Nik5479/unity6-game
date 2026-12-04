@@ -5825,7 +5825,7 @@ public class VillageBuilder : MonoBehaviour
         // Shadows on for every quality level (Android default was Low = no shadows).
         try
         {
-            QualitySettings.shadows = ShadowQuality.All;
+            QualitySettings.shadows = UnityEngine.ShadowQuality.All;
             // ROUND 6 (lag): shadow distance 30 -> 20 m. The v1.0.7
             // phone video showed heavy lag while walking; the shadow
             // map re-renders the village a second time, and 30 m covers
