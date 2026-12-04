@@ -735,20 +735,37 @@ public class ScreenshotTest
         Assert.IsTrue(File.Exists(shot19), "Screenshot 19 file missing: " + shot19);
         // Shot 21: hero scale beside House_7 — Nilesh standing next to
         // the new west house so the house height reads against him.
-        // GRAPHICS ROUND (2026-12-04): the Round 1 pose shot from INSIDE
-        // the player hut — the old camera (-8.5,2,7.75) sits inside
-        // House_Player's footprint (x -12.5..-5.5, z 3..9), so the frame
-        // was a doorway view. New pose shoots from the WEST: Nilesh
-        // stands by House_7's west wall (-21.3,7.75, clear of the ring-1
-        // trunk blocks at (-21,5) and (-21,10)), camera further west at
-        // (-26,2.5,7.75) looking east at the house centre — the full
-        // 4.0 m house + the 1.75 m hero in one frame. The player is
-        // teleported back to the recorded spawn pose by the block below
-        // (before the dusk/night shots), so this move does not leak into
-        // the rest of the test.
-        player.transform.position = new Vector3(-21.3f, 0.5f, 7.75f);
-        player.transform.rotation = Quaternion.Euler(0f, 270f, 0f);
-        cam.transform.position = new Vector3(-26f, 2.5f, 7.75f);
+        // GRAPHICS ROUND FIXUP (2026-12-04): the Round 1 pose shot from
+        // INSIDE the player hut, and the first graphics-round pose shot
+        // from INSIDE the jungle canopy — the camera (-26,2.5,7.75) sat
+        // 5.15 m from the ring-1 trunk (-21,9), inside its mango_far
+        // canopy (radius 5.42 m at x1.14 clone scale), so giant leaves
+        // filled the frame. House_7 is caged at ground level: the 6 m
+        // clinic stands 0.55 m off its south wall to the south-east,
+        // House_5 stands 0.15 m off its north wall, the player hut
+        // 1.85 m off its east wall, and the mango ring's leaf cards
+        // (measured from mango_tree_far.glb: canopy radius 4.28-5.42 m,
+        // leafy from y=0 up) cover its whole west side. There is NO
+        // clean eye-level west/north/east shot. The only verified-clear
+        // vantage is the SOUTH face from the 0.5-1.2 m slot between the
+        // clinic's west wall (x=-15.5) and the ring canopy (east edge
+        // x~-15.6): Nilesh stands 0.9 m off House_7's south wall
+        // (-16,4.8, facing south toward the camera), camera at
+        // (-15.8,2.0,0.2) looking north at the house centre. Ray-cast
+        // against the REAL mango_far triangles (all west ring clones
+        // with exact scale/yaw) + hero mango + clinic/houses: the
+        // player is 7/7 clear, the south face 28/32 clear — only the
+        // top-west corner (x -19.4..-18.2, y>=2.5) has leaf intrusion
+        // from the (-21,4) mango clone, i.e. the jungle frames the
+        // roof's west end. Scale is near-undistorted (player 5.0 m
+        // from the camera, wall 5.5 m). A camera 0.7 m further south
+        // (z=-0.5) is 47/47 blocked by the hero mango at (-18,-5) —
+        // do NOT move it south. The player is teleported back to the
+        // recorded spawn pose by the block below (before the dusk/night
+        // shots), so this move does not leak into the rest of the test.
+        player.transform.position = new Vector3(-16f, 0.5f, 4.8f);
+        player.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+        cam.transform.position = new Vector3(-15.8f, 2f, 0.2f);
         cam.transform.LookAt(new Vector3(-17.25f, 2f, 7.75f));
         yield return null;
         string shot21 = RenderScreenshot(cam, "hero-scale-house7.png", 1280, 720);
