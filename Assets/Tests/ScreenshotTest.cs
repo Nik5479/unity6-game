@@ -735,45 +735,44 @@ public class ScreenshotTest
         Assert.IsTrue(File.Exists(shot19), "Screenshot 19 file missing: " + shot19);
         // Shot 21: hero scale beside House_7 — Nilesh standing next to
         // the new west house so the house height reads against him.
-        // GRAPHICS ROUND FIXUP 5 (2026-12-04): the east vantage
-        // (fixup 4: camera (-6,2,12)) FAILED — the player hut BLOCKS
-        // it. My clearance check was wrong: the line from (-6,12) to
-        // the player (-13.5,7.75) crosses the hut's SOUTH wall (z=9)
-        // at x=-11.29, inside the hut's x-range, and exits through its
-        // west wall — Nilesh was hidden behind the hut and the hut
-        // filled the left half of the frame (run 47342947490). The
-        // house's east face did show (right of frame), so House_7
-        // DOES render — the south-slot failure (fixups 2-3) is specific
-        // to that camera, not a missing house.
-        // SOUTH VANTAGE instead: camera due south of the player at
-        // (-13.5,2,14), looking north at House_7's SOUTH face
-        // (z=9.81). The line of sight runs straight north along
-        // x=-13.5, 1.0 m west of the hut's west wall — the hut is
-        // NEVER in the way. The (-21,4) mango canopy (z-range
-        // -1.4..9.4) sits BEHIND the house's south face (z=9.81)
-        // from this camera, so it frames the roof instead of blocking
-        // the wall. The pond is at (16.1,8.2) (east side), the
-        // haystacks at x~1 — nothing sits at (-13.5,14) (open ground;
-        // the (-10,14)/(10,14) entries are ground-texture blotches,
-        // not objects). Nilesh stands at (-13.5,7.75) in the 2.5 m
-        // gap between House_7's east wall and the hut's west wall,
-        // facing south toward the camera (yaw 0). Player 6.25 m from
-        // the camera (~32% of frame), house south face ~7.5 m (~60%
-        // of frame, full 4 m height in frame). FOV 50 kept. The
-        // player is teleported back to the recorded spawn pose by the
-        // block below (before the dusk/night shots), so this move does
-        // not leak into the rest of the test.
-        player.transform.position = new Vector3(-13.5f, 0.5f, 7.75f);
-        player.transform.rotation = Quaternion.Euler(0f, 0f, 0f);
-        cam.transform.position = new Vector3(-13.5f, 2f, 14f);
-        cam.transform.LookAt(new Vector3(-15.5f, 2f, 7.75f));
-        // FOV 50 (not the default 60): at 6.25 m the player and the
+        // GRAPHICS ROUND FIXUP 6 (2026-12-04): the south vantage
+        // (fixup 5: player (-13.5,7.75) in the 2.5 m gap, camera
+        // (-13.5,14)) FAILED — the player did NOT stay in the gap.
+        // He reads ~500 px left of where (-13.5,7.75) should project,
+        // i.e. pressed against House_7's east wall: the hut's west-wall
+        // AABB (Block, 0.6 m thick, centred on hb.min.x which includes
+        // the 0.44 m roof overhang, so it reaches x=-13.24) leaves only
+        // 0.26 m of free gap, and the movement system pushes the
+        // teleported player out of the overlap. The gap is NOT a
+        // reliable place to stand. The camera itself was fine (open
+        // ground, house/hut both visible, no leaves).
+        // OPEN-GROUND SOUTH-EAST vantage instead: Nilesh stands at
+        // (-14,12.5) on OPEN ground 2.7 m south of House_7's south
+        // face — clear of every blocker: 1.01 m east of House_7's
+        // AABB (-15.01), 0.76 m west of the hut's west-wall AABB
+        // (-13.24), 1.58 m east of the (-21,14) mango canopy (-15.58),
+        // and north of the (-16,21) south-ring mango canopy (z=15.6).
+        // Camera at (-8,2,16) on open ground east of both mangoes
+        // (2.6 m east of the (-16,21) canopy edge), looking
+        // north-west at the midpoint between player and house centre.
+        // The (-12,21) banyan's canopy is high (y 5-13 m), its trunk
+        // 6.4 m away — it does not block a y=2 camera. Player 7.0 m
+        // from the camera (~29% of frame), house ~12.4 m (~37% of
+        // frame, full 4 m height in frame). FOV 50 kept. The player
+        // is teleported back to the recorded spawn pose by the block
+        // below (before the dusk/night shots), so this move does not
+        // leak into the rest of the test.
+        player.transform.position = new Vector3(-14f, 0.5f, 12.5f);
+        player.transform.rotation = Quaternion.Euler(0f, 60f, 0f);
+        cam.transform.position = new Vector3(-8f, 2f, 16f);
+        cam.transform.LookAt(new Vector3(-15.6f, 2f, 10.1f));
+        // FOV 50 (not the default 60): at 7.0 m the player and the
         // house both read large without the frame edges pulling in the
-        // field crops (south edge) or the hut's roof (east edge). A
+        // field crops (south edge) or the haystacks (east edge). A
         // narrower FOV also compresses perspective, which HELPS the
-        // scale proof (player 6.25 m from the camera, house south
-        // face ~7.5 m). The FOV is restored right after the render so
-        // the dusk/night shots keep the default framing.
+        // scale proof (player 7.0 m from the camera, house ~12.4 m).
+        // The FOV is restored right after the render so the dusk/night
+        // shots keep the default framing.
         float savedFov = cam.fieldOfView;
         cam.fieldOfView = 50f;
         yield return null;
