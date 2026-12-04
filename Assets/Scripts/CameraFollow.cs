@@ -64,9 +64,9 @@ public class CameraFollow : MonoBehaviour
 
     // PHONE-VIDEO FIX (2026-11-09, Worker C): camera occluders the shared
     // registry misses. The phone video (~21-24 s) shows the camera going
-    // INSIDE the wooden slats of the stilt structure — the Dock pier at
-    // (-7, 19) is ColliderMode.None, so VillageColliders has no entry for
-    // it at all — and the stilt house. Two holes in the old test:
+    // INSIDE the wooden slats of the stilt structure — a ColliderMode.None
+    // structure (the old Dock pier at (-7, 19), deleted in Phase 4) is
+    // never registered by VillageColliders at all — and the stilt house. Two holes in the old test:
     //   (a) VillageColliders.CameraRay SKIPS any volume containing the ray
     //       origin (the player's head) — right for standing inside a house,
     //       wrong for a stilt house / porch overhang, where the head can sit
@@ -96,11 +96,16 @@ public class CameraFollow : MonoBehaviour
     //   (a) Drag sensitivity: yaw 0.28 / pitch 0.12 deg per px moved the
     //       FULL pitch range (2..28) in ~200 px, with no dead zone and no
     //       smoothing — one flick slammed the camera to an extreme. Now
-    //       slower (yaw 0.12, pitch 0.05), a 2 px dead zone, a tighter
-    //       pitch clamp (3..18), and the live pitch/yaw ease toward
-    //       TARGET values so a flick can never snap the camera.
+    //       slower (yaw 0.12, pitch 0.05), a 2 px dead zone, and the live
+    //       pitch/yaw ease toward TARGET values so a flick can never snap
+    //       the camera.
+    //       PHASE 5 (2026-12-04): the old tight clamp (3..18) is widened
+    //       to -5..30 — Nik's rule is a FREE camera (GTA SA/VI style),
+    //       and 3..18 barely let the player look up or down. The
+    //       DEFAULT pitch stays 5, so the default framing is unchanged;
+    //       only a deliberate drag reaches the wider range.
     //   (b) Occluder staleness: the occluder list was collected ONCE, the
-    //       first frame House_Player/Dock existed, while House_6 and other
+    //       first frame House_Player existed, while House_6 and other
     //       structures were still loading (no renderers / zero bounds) —
     //       so the camera could swing into the stilt house all session.
     //       The list now re-collects every 2 s until the village reports
@@ -110,8 +115,8 @@ public class CameraFollow : MonoBehaviour
     public float dragSensitivityPitch = 0.05f;
     public float dragDeadZonePx = 2f;
     public float dragSmoothRate = 10f;
-    public float minPitch = 3f;
-    public float maxPitch = 18f;
+    public float minPitch = -5f;
+    public float maxPitch = 30f;
     private float targetYaw = 0f;
     private float targetPitch = 5f;
     private float lastOccluderRefresh = -10f;
@@ -126,7 +131,7 @@ public class CameraFollow : MonoBehaviour
     // ROUND 5: re-collect the occluders from the live scene (clear +
     // rebuild). Called by VillageBuilder at FinishBuild and every 2 s
     // until the village reports built, so a structure that loads late
-    // (House_6, Dock) is never missing from the camera collision test.
+    // (e.g. House_6) is never missing from the camera collision test.
     public void RefreshOccluders()
     {
         occludersCollected = false;
@@ -135,35 +140,89 @@ public class CameraFollow : MonoBehaviour
         lastOccluderRefresh = Time.time;
     }
 
-    // Collect camera occluders from the scene itself. Runs lazily until the
-    // runtime-built village exists (the camera is added by VillageBuilder,
-    // possibly before the structures spawn). Recomputes from the CURRENT
-    // renderers every call (ROUND 5: the old one-time snapshot missed
-    // structures that had not loaded yet).
+    // PHASE 5 (2026-12-04): the occluder list is now a SCENE SCAN, not a
+    // hardcoded name list. The old roots array named every structure
+    // ("House_2" ... "Dock") — a structure renamed, added (expansion
+    // haystacks, charpais, lamp posts) or deleted (the Dock pier, removed
+    // in Phase 4) silently fell out of / stayed in the list, and a
+    // missing name was skipped without a word. The scan below collects
+    // from whatever the scene actually contains, so it can never go stale.
+    //
+    // Two layers, both discovered:
+    //   (a) PER-RENDERER boxes: every opaque Renderer in the scene whose
+    //       world bounds pass the size filter (height >= 1.5 m, horizontal
+    //       extent >= 1 m). Small props fall out by size; the Ground plane
+    //       (flat, ~0 height) falls out by size AND by name; the Player
+    //       subtree, NPCs, animals and the monster are excluded because
+    //       they move — a snapshot of a moving body would be a stale box
+    //       for the rest of the session. Transparent cosmetics (MoonGlow
+    //       halo, LampGlow, markers) are excluded by material: a glow quad
+    //       is not solid geometry and must never pull the camera in.
+    //   (b) PER-STRUCTURE boxes: one encapsulated bounds per direct child
+    //       of the "Village" root that passes the same size filter. This
+    //       layer is what keeps the camera out of the VOID under a stilt
+    //       house / inside a porch overhang, where no single renderer box
+    //       covers the space — per-renderer boxes alone would let the
+    //       camera sit between the stilts while staying outside every
+    //       wall/floor box, and CameraCollisionTest (camera never inside
+    //       House_6's encapsulated bounds) would fail. A per-renderer box
+    //       is always inside its structure box, so layer (b) is a superset
+    //       of the old hardcoded list's protection; layer (a) only adds
+    //       tighter boxes for structures the old list never named.
+    // Fence segments are kept explicitly (1.2 m tall, below the 1.5 m
+    // filter — same as before, so the camera can never dip into a fence
+    // line if framing ever lowers).
     private void EnsureOccluders()
     {
         if (occludersCollected) return;
-        if (GameObject.Find("House_Player") == null && GameObject.Find("Dock") == null) return;
+        GameObject villageGO = GameObject.Find("Village");
+        Transform villageRoot = villageGO != null ? villageGO.transform : null;
+        if (villageRoot == null) return;
         camOccluders.Clear();
         occludersCollected = true;
-        string[] roots = { "House_Player", "House_2", "House_3", "House_4", "House_5", "House_6",
-            "House_7", "House_8", "House_9", "House_10", "House_12", "House_13",
-            "Temple", "School", "Haveli", "Clinic", "Dock", "Well", "Gate",
-            "HeroCar", "Tractor", "Cart", "BullockCart",
-            "Tree_Mango", "Tree_Banyan", "Tree_Palm" };
-        // House_11 is DROPPED (salvaged table 2026-11-27) and is NOT in
-        // this list — a missing name is skipped silently (go == null).
-        // House_13 stays: its gated-off code path could still build it.
-        foreach (string name in roots)
+
+        Transform playerT = target != null ? target.transform : null;
+        Transform monsterT = null;
+        MonsterKnock knock = Object.FindFirstObjectByType<MonsterKnock>();
+        if (knock != null) monsterT = knock.monster;
+
+        // (a) Per-renderer boxes, scene-wide.
+        Renderer[] all = Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None);
+        foreach (Renderer r in all)
         {
-            GameObject go = GameObject.Find(name);
-            if (go == null) continue;
-            Renderer[] rr = go.GetComponentsInChildren<Renderer>();
-            if (rr.Length == 0) continue;
-            Bounds b = rr[0].bounds;
-            foreach (Renderer r in rr) b.Encapsulate(r.bounds);
-            camOccluders.Add(b);
+            if (!IsOccluderRenderer(r)) continue;
+            if (!PassesOccluderSizeFilter(r.bounds)) continue;
+            Transform t = r.transform;
+            if (IsUnder(t, playerT)) continue;
+            if (IsUnder(t, monsterT)) continue;
+            if (t.GetComponentInParent<NpcRoutine>() != null) continue;
+            if (t.GetComponentInParent<AnimalRoam>() != null) continue;
+            if (t.GetComponentInParent<PlayerController>() != null) continue;
+            if (HasAncestorNamed(t, "Ground")) continue;
+            camOccluders.Add(r.bounds);
         }
+
+        // (b) Per-structure encapsulated boxes (Village children).
+        foreach (Transform child in villageRoot)
+        {
+            if (child == null) continue;
+            if (child.name == "Ground") continue;
+            if (child.GetComponentInChildren<NpcRoutine>() != null) continue;
+            if (child.GetComponentInChildren<AnimalRoam>() != null) continue;
+            if (child.GetComponentInChildren<PlayerController>() != null) continue;
+            if (monsterT != null && (child == monsterT || monsterT.IsChildOf(child))) continue;
+            Renderer[] rr = child.GetComponentsInChildren<Renderer>();
+            bool any = false;
+            Bounds b = new Bounds();
+            foreach (Renderer r in rr)
+            {
+                if (!IsOccluderRenderer(r)) continue;
+                if (!any) { b = r.bounds; any = true; }
+                else b.Encapsulate(r.bounds);
+            }
+            if (any && PassesOccluderSizeFilter(b)) camOccluders.Add(b);
+        }
+
         // Fence segments: 9 segments x 4 boxes, all named FencePostA/B /
         // FenceRailTop/Low. Their 1.2 m height sits below the head->camera
         // ray (head 1.4 m, camera ~1.95 m), so they rarely trigger — included
@@ -172,9 +231,53 @@ public class CameraFollow : MonoBehaviour
         {
             if (!t.name.StartsWith("Fence")) continue;
             Renderer r = t.GetComponent<Renderer>();
-            if (r != null) camOccluders.Add(r.bounds);
+            if (r != null && IsOccluderRenderer(r)) camOccluders.Add(r.bounds);
         }
         Debug.Log("[Camera] Occluders collected: " + camOccluders.Count + " volumes");
+    }
+
+    // A renderer is solid camera-blocking geometry: not a 2D sprite, not a
+    // particle effect, enabled, and at least one of its materials is opaque
+    // (renderQueue < 3000, Transparent). Glow quads (MoonGlow, LampGlow,
+    // markers) render transparent and are excluded — they are light, not walls.
+    private static bool IsOccluderRenderer(Renderer r)
+    {
+        if (r == null) return false;
+        if (r is SpriteRenderer) return false;
+        if (r is ParticleSystemRenderer) return false;
+        if (!r.enabled) return false;
+        Material[] mats = r.sharedMaterials;
+        if (mats == null || mats.Length == 0) return false;
+        foreach (Material m in mats)
+        {
+            if (m != null && m.renderQueue < 3000) return true;
+        }
+        return false;
+    }
+
+    // Size filter: a real structure the camera can hit — tall enough to
+    // reach the head->camera ray and wide enough to matter. Small props
+    // (pots, crates, charpai legs) and flat ground fall out here.
+    private static bool PassesOccluderSizeFilter(Bounds b)
+    {
+        Vector3 s = b.size;
+        return s.y >= 1.5f && Mathf.Max(s.x, s.z) >= 1.0f;
+    }
+
+    private static bool IsUnder(Transform t, Transform ancestor)
+    {
+        if (t == null || ancestor == null) return false;
+        return t == ancestor || t.IsChildOf(ancestor);
+    }
+
+    private static bool HasAncestorNamed(Transform t, string name)
+    {
+        while (t != null)
+        {
+            if (t.name == name) return true;
+            t = t.parent;
+        }
+        return false;
     }
 
     // Ray vs one AABB, slab method. Unlike Bounds.IntersectRay, a ray that
@@ -346,8 +449,8 @@ public class CameraFollow : MonoBehaviour
         // the screenshot test's >= 1 house framing is unaffected.
         // PHONE-VIDEO FIX: two tests now — the shared registry (houses,
         // walls, fences as movement blockers) AND the scene-discovered
-        // occluders (Dock / stilt house / any ColliderMode.None structure
-        // the registry never sees, with origin-inside handling). Take the
+        // occluders (stilt house / any ColliderMode.None structure the
+        // registry never sees, with origin-inside handling). Take the
         // nearest hit of the two.
         Vector3 headPos = target.position + Vector3.up * 1.4f;
         Vector3 toCam = want - headPos;

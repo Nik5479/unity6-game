@@ -6,7 +6,7 @@ using UnityEngine.EventSystems;
 /// Value is a clamped -1..1 vector, Y up = forward.
 /// Attached at runtime by MobileControls to the joystick background.
 /// </summary>
-public class VirtualJoystick : MonoBehaviour, IPointerDownHandler, IDragHandler, IPointerUpHandler
+public class VirtualJoystick : MonoBehaviour, IPointerDownHandler, IDragHandler, IPointerUpHandler, IPointerExitHandler
 {
     public Vector2 Value { get; private set; }
 
@@ -59,6 +59,26 @@ public class VirtualJoystick : MonoBehaviour, IPointerDownHandler, IDragHandler,
     }
 
     public void OnPointerUp(PointerEventData eventData)
+    {
+        ResetStick();
+    }
+
+    // PHASE 5 M7 (2026-12-04): the joystick never implemented
+    // IPointerExitHandler, so a finger sliding OFF the disc left Value
+    // stuck at its last drag — Nilesh kept walking after the player let
+    // go. PointerExit now resets exactly like PointerUp. OnDisable is a
+    // second safety net (component/gameobject disabled mid-drag).
+    public void OnPointerExit(PointerEventData eventData)
+    {
+        ResetStick();
+    }
+
+    void OnDisable()
+    {
+        ResetStick();
+    }
+
+    private void ResetStick()
     {
         Value = Vector2.zero;
         if (knob != null)

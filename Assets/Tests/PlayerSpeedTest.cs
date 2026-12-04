@@ -215,6 +215,219 @@ public class PlayerSpeedTest
         }
     }
 
+    // PHASE 5 M8 (2026-12-04): the Sprint clip is loaded (AddClip +
+    // hasSprint) but was never SELECTED — Update() picked Run above
+    // the run threshold. The animator now selects Sprint at full run
+    // (>= 5.2 m/s, hysteresis exit < 4.8) and Run at jog (4.5).
+    // This test proves the selection end to end: it drives the REAL
+    // PlayerController (same pattern as the speed test above) and
+    // reads NileshAnimator's private `current` clip field by
+    // reflection (test assembly cannot reference game classes).
+    // The clip is read from the REAL position delta (Round 8 rule),
+    // so the player is teleported back to spawn before each phase —
+    // a drive that ends blocked against the lane-end wall would read
+    // Idle, not the clip under test.
+    [UnityTest]
+    public IEnumerator SprintClipSelectedAtFullRun()
+    {
+        if (!Application.isPlaying)
+        {
+            yield break;
+        }
+
+        yield return SceneManager.LoadSceneAsync("Main");
+        yield return new WaitForSeconds(1f);
+        float modelWait = 0f;
+        while (GameObject.Find("ModelsLoaded") == null && modelWait < 150f)
+        {
+            yield return new WaitForSeconds(0.5f);
+            modelWait += 0.5f;
+        }
+        Debug.Log("[PlayerSpeedTest] Sprint clip test waited " + modelWait + "s for models; loaded="
+            + (GameObject.Find("ModelsLoaded") != null));
+        yield return new WaitForSeconds(1f);
+
+        var player = GameObject.Find("Player");
+        Assert.IsNotNull(player, "Player not found in Main scene");
+        Component pc = player.GetComponent("PlayerController") as Component;
+        Assert.IsNotNull(pc, "PlayerController not found");
+        FieldInfo gateField = pc.GetType().GetField("inputEnabled");
+        Assert.IsNotNull(gateField, "PlayerController.inputEnabled field missing");
+        Assert.IsTrue((bool)gateField.GetValue(pc),
+            "Player input still gated after the village built — cannot measure speed");
+        FieldInfo moveField = pc.GetType().GetField("moveInput");
+        FieldInfo runField = pc.GetType().GetField("runHeld");
+        Assert.IsNotNull(moveField, "moveInput field missing");
+        Assert.IsNotNull(runField, "runHeld field missing");
+
+        Component anim = player.GetComponent("NileshAnimator") as Component;
+        if (anim == null)
+        {
+            System.Type animType = null;
+            foreach (var asm in System.AppDomain.CurrentDomain.GetAssemblies())
+            {
+                animType = asm.GetType("NileshAnimator");
+                if (animType != null) break;
+            }
+            if (animType != null)
+            {
+                Object[] found = Object.FindObjectsOfType(animType);
+                if (found != null && found.Length > 0) anim = found[0] as Component;
+            }
+        }
+        Assert.IsNotNull(anim, "NileshAnimator not found — cannot prove Sprint selection");
+        System.Type aType = anim.GetType();
+        FieldInfo curField = aType.GetField("current", BindingFlags.NonPublic | BindingFlags.Instance);
+        FieldInfo smoothField = aType.GetField("speedSmooth", BindingFlags.NonPublic | BindingFlags.Instance);
+        FieldInfo sprintField = aType.GetField("hasSprint", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.IsNotNull(curField, "NileshAnimator.current field missing");
+        Assert.IsNotNull(smoothField, "NileshAnimator.speedSmooth field missing");
+        Assert.IsNotNull(sprintField, "NileshAnimator.hasSprint field missing");
+        bool hasSprint = (bool)sprintField.GetValue(anim);
+        Debug.Log("[PlayerSpeedTest] NileshAnimator hasSprint=" + hasSprint
+            + " (NileshSprint.anim " + (hasSprint ? "loaded from Resources" : "MISSING — fallback to Run expected") + ")");
+
+        var cam = Camera.main;
+        Assert.IsNotNull(cam, "Main Camera not found");
+
+        FreezeAndParkMovers(pc);
+        try
+        {
+            Vector3 spawn = player.transform.position;
+
+            // RUN: full stick + RUN held, 2.5 s from spawn. Full run is
+            // 6.5 m/s, past the 5.2 entry threshold, so Sprint must be
+            // selected (or Run, if the clip is missing — the fallback).
+            player.transform.position = new Vector3(spawn.x, 0.5f, spawn.z);
+            yield return null;
+            Vector2 runInput = CameraForwardInput(cam);
+            yield return DriveAndSampleClip(pc, moveField, runField, anim, curField, smoothField,
+                runInput, true, 2.5f, 1.5f);
+            string runClip = m_clip;
+            float runSpeed = m_clipSpeed;
+            Debug.Log("[PlayerSpeedTest] Run phase: dominant clip=" + runClip
+                + " mean speedSmooth=" + runSpeed.ToString("F2") + " m/s (expect Sprint / >= 5.2)");
+            Assert.GreaterOrEqual(runSpeed, 5.2f, "Run phase never reached Sprint speed (mean speedSmooth "
+                + runSpeed.ToString("F2") + " m/s, expect >= 5.2)");
+            if (hasSprint)
+                Assert.AreEqual("NileshSprint", runClip,
+                    "Full run (6.5 m/s) plays " + runClip + " instead of NileshSprint — M8 selection missing");
+            else
+                Assert.AreEqual("NileshRun", runClip,
+                    "Sprint clip missing but full run plays " + runClip + " — fallback must be NileshRun");
+
+            // JOG: full stick, no RUN, 2.5 s from spawn. Jog is 4.5 m/s,
+            // below the 4.8 Sprint-exit threshold, so the clip must drop
+            // back to Run (this also exercises the hysteresis exit).
+            player.transform.position = new Vector3(spawn.x, 0.5f, spawn.z);
+            yield return null;
+            Vector2 jogInput = CameraForwardInput(cam);
+            yield return DriveAndSampleClip(pc, moveField, runField, anim, curField, smoothField,
+                jogInput, false, 2.5f, 1.5f);
+            string jogClip = m_clip;
+            float jogSpeed = m_clipSpeed;
+            Debug.Log("[PlayerSpeedTest] Jog phase: dominant clip=" + jogClip
+                + " mean speedSmooth=" + jogSpeed.ToString("F2") + " m/s (expect Run / ~4.5)");
+            Assert.GreaterOrEqual(jogSpeed, 4.1f, "Jog too slow (" + jogSpeed.ToString("F2") + " m/s, expect ~4.5)");
+            Assert.LessOrEqual(jogSpeed, 4.9f, "Jog too fast (" + jogSpeed.ToString("F2") + " m/s, expect ~4.5)");
+            Assert.AreEqual("NileshRun", jogClip,
+                "Jog (4.5 m/s) plays " + jogClip + " instead of NileshRun — Sprint did not exit below 4.8, or the jog band moved");
+
+            // WALK: quarter stick (mag 0.25), no RUN, 2.5 s from spawn.
+            // Target = 3.2 * (0.25/0.5) = 1.6 m/s, below the 1.85
+            // walk/run boundary, so the Walk clip must play — the
+            // sprint change must not have moved the walk band.
+            player.transform.position = new Vector3(spawn.x, 0.5f, spawn.z);
+            yield return null;
+            Vector2 walkInput = CameraForwardInput(cam);
+            walkInput *= 0.25f;
+            yield return DriveAndSampleClip(pc, moveField, runField, anim, curField, smoothField,
+                walkInput, false, 2.5f, 1.5f);
+            string walkClip = m_clip;
+            float walkSpeed = m_clipSpeed;
+            Debug.Log("[PlayerSpeedTest] Walk phase: dominant clip=" + walkClip
+                + " mean speedSmooth=" + walkSpeed.ToString("F2") + " m/s (expect Walk / ~1.6)");
+            Assert.GreaterOrEqual(walkSpeed, 1.2f, "Walk too slow (" + walkSpeed.ToString("F2") + " m/s, expect ~1.6)");
+            Assert.LessOrEqual(walkSpeed, 2.0f, "Walk too fast (" + walkSpeed.ToString("F2") + " m/s, expect ~1.6)");
+            Assert.AreEqual("NileshWalk", walkClip,
+                "Slow walk (1.6 m/s) plays " + walkClip + " instead of NileshWalk — the walk/run boundary moved");
+
+            moveField.SetValue(pc, Vector2.zero);
+            runField.SetValue(pc, false);
+            yield return null;
+        }
+        finally
+        {
+            RestoreMovers();
+        }
+    }
+
+    // Results of the last DriveAndSampleClip run: the most-sampled clip
+    // name and the mean animator speedSmooth over the sample window.
+    private string m_clip;
+    private float m_clipSpeed;
+
+    // Camera-relative forward input (same math as the door walk-in in
+    // ScreenshotTest): (h, v) that drives the player along the camera's
+    // current forward. Recomputed per phase — the follow camera yaws as
+    // the player moves.
+    private static Vector2 CameraForwardInput(Camera cam)
+    {
+        float yaw = cam.transform.eulerAngles.y * Mathf.Deg2Rad;
+        Vector3 fwd = new Vector3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
+        Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+        Vector3 want = fwd;
+        return new Vector2(Vector3.Dot(want, right), Vector3.Dot(want, fwd));
+    }
+
+    // Drives the player for `seconds`, setting the inputs EVERY frame
+    // (MobileControls overwrites moveInput from the idle joystick each
+    // Update). After `sampleAfter` seconds, samples the animator's
+    // current clip + speedSmooth every frame and writes the dominant
+    // clip + mean speed to m_clip / m_clipSpeed.
+    private IEnumerator DriveAndSampleClip(Component pc, FieldInfo moveField, FieldInfo runField,
+        Component anim, FieldInfo curField, FieldInfo smoothField,
+        Vector2 input, bool runHeld, float seconds, float sampleAfter)
+    {
+        m_clip = "";
+        m_clipSpeed = 0f;
+        var counts = new System.Collections.Generic.Dictionary<string, int>();
+        float sum = 0f;
+        int count = 0;
+        float t = 0f;
+        while (t < seconds)
+        {
+            moveField.SetValue(pc, input);
+            runField.SetValue(pc, runHeld);
+            yield return null;
+            t += Time.deltaTime;
+            if (t > sampleAfter)
+            {
+                string c = (string)curField.GetValue(anim);
+                float s = (float)smoothField.GetValue(anim);
+                if (!counts.ContainsKey(c)) counts[c] = 0;
+                counts[c]++;
+                sum += s;
+                count++;
+            }
+        }
+        string best = "";
+        int bestN = -1;
+        foreach (var kv in counts)
+        {
+            if (kv.Value > bestN) { bestN = kv.Value; best = kv.Key; }
+        }
+        m_clip = best;
+        m_clipSpeed = count > 0 ? sum / count : 0f;
+        System.Text.StringBuilder sb = new System.Text.StringBuilder();
+        foreach (var kv in counts) sb.Append(kv.Key).Append("=").Append(kv.Value).Append(" ");
+        Debug.Log("[PlayerSpeedTest] Clip samples (" + count + " frames): " + sb.ToString()
+            + " dominant=" + best + " meanSpeed=" + m_clipSpeed.ToString("F2"));
+        moveField.SetValue(pc, Vector2.zero);
+        runField.SetValue(pc, false);
+        yield return null;
+    }
+
     // Drives the player for `seconds`, setting the inputs EVERY frame
     // (MobileControls overwrites moveInput from the idle joystick each
     // Update). Samples CurrentSpeed each frame after the first 1 s

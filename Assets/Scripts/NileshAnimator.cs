@@ -216,12 +216,15 @@ public class NileshAnimator : MonoBehaviour
         // Jog uses the run clip (there is no separate jog clip).
         // OVERNIGHT R3: airborne (player centre y > 0.6 — ground is 0.5)
         // plays the Jump clip once; crouching plays CrouchWalk.
-        // ROUND 4 WALK: the Sprint clip is never selected — max script
-        // speed 4.0 m/s can never reach its 6.06 m/s natural speed, so
-        // full run plays the Run clip at 4.0/5.81 = 0.69x (feet still
-        // plant). Walk clip below 2.0 m/s, Run clip at/above, with
-        // +/-0.15 m/s hysteresis on the boundary so speed noise near
-        // 2.0 does not flip clips every frame.
+        // PHASE 5 M8: the Sprint clip IS selected now — full run is
+        // 6.5 m/s (Round 6 speeds), past Sprint's 5.2 m/s entry
+        // threshold, so full run plays Sprint at 6.5/6.06 = 1.07x.
+        // Walk clip below 2.0 m/s, Run clip 2.0-5.2, Sprint above,
+        // with +/-0.15 m/s hysteresis on the walk/run boundary and a
+        // 4.8/5.2 band on the run/sprint boundary so speed noise near
+        // either threshold does not flip clips every frame. (The old
+        // Round 4 note — "Sprint never selected, max speed 4.0" —
+        // died with the Round 6 speeds.)
         bool airborne = transform.position.y > 0.6f;
         if (airborne && hasJump && current != "NileshJump")
         {
@@ -239,7 +242,25 @@ public class NileshAnimator : MonoBehaviour
             {
                 bool inRun = (current == "NileshRun" || current == "NileshSprint");
                 float runThresh = inRun ? 1.85f : 2.15f;
-                if (speedSmooth > runThresh) want = hasRun ? "NileshRun" : "NileshWalk";
+                if (speedSmooth > runThresh)
+                {
+                    // PHASE 5 M8: the Sprint clip finally gets selected.
+                    // Full run is 6.5 m/s (PlayerController.RunSpeed);
+                    // Sprint's natural speed is 6.06 m/s, so it only
+                    // reads right at full run. Enter at >= 5.2 m/s,
+                    // exit below ~4.8 m/s back to Run — the 0.4 m/s
+                    // hysteresis band stops clip-flipping on speed
+                    // noise near the boundary (same pattern as the
+                    // 1.85/2.15 walk/run boundary above). Jog (4.5)
+                    // stays on Run; a missing Sprint clip falls back
+                    // to Run (hasSprint false). The Round 8 rule is
+                    // untouched: speedSmooth here is still the REAL
+                    // position delta, so a blocked Nilesh idles.
+                    bool inSprint = (current == "NileshSprint");
+                    float sprintThresh = inSprint ? 4.8f : 5.2f;
+                    if (speedSmooth > sprintThresh && hasSprint) want = "NileshSprint";
+                    else want = hasRun ? "NileshRun" : "NileshWalk";
+                }
                 else want = hasWalk ? "NileshWalk" : "NileshIdle";
             }
             if (want != current)

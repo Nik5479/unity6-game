@@ -23,9 +23,13 @@ public class SizeCheckTest
         public string slug;
         public float minH;
         public float maxH;
-        public Landmark(string goName, string slug, float minH, float maxH)
+        // PHASE 5: try the sun-lit sides first for this landmark
+        // (banyan only — its SW/centre side is backlit black).
+        public bool sunSideFirst;
+        public Landmark(string goName, string slug, float minH, float maxH, bool sunSideFirst = false)
         {
             this.goName = goName; this.slug = slug; this.minH = minH; this.maxH = maxH;
+            this.sunSideFirst = sunSideFirst;
         }
     }
 
@@ -35,7 +39,7 @@ public class SizeCheckTest
         new Landmark("Haveli", "haveli", 6f, 10f),
         new Landmark("House_2", "house2", 4f, 7f),
         new Landmark("House_5", "house5", 4f, 7f),
-        new Landmark("Tree_Banyan", "banyan", 12f, 18f),
+        new Landmark("Tree_Banyan", "banyan", 12f, 18f, true),
         // ROUND 5: Tree_Palm (hero palm) was REMOVED — its trunk is
         // stacked plates in the model and no verified replacement exists.
         // The mango is the replacement tree landmark (9 m, same range).
@@ -140,6 +144,8 @@ public class SizeCheckTest
             // a blocked shot proves nothing. A side is usable when the
             // player and camera stand clear of every building and the
             // view ray reaches the target without crossing any occluder.
+            // Sun-side landmarks (banyan) try the sides in lit-first
+            // order instead — see the sun block below.
             Vector3 toCentre = new Vector3(-b.center.x, 0f, -b.center.z);
             if (toCentre.sqrMagnitude < 0.01f) toCentre = Vector3.forward;
             toCentre.Normalize();
@@ -149,8 +155,52 @@ public class SizeCheckTest
             Vector3 camPos = Vector3.zero;
             Vector3 lookTarget = Vector3.zero;
             int usedSide = -1;
-            for (int side = 0; side < 4 && usedSide < 0; side++)
+            // PHASE 5 (2026-12-04) — banyan sun-side: the hero banyan's
+            // canopy reads BLACK from the village-centre (SW) side
+            // because the day sun sits ENE/N (DayNightCycle.SetSun:
+            // Euler(35, -30) -> toward-sun ~ (0.50, -0.87) XZ) — the
+            // SW shot looks straight into the sun, so the
+            // camera-facing canopy is the shaded back side. Read the
+            // sun direction from the live Directional Light at shot
+            // time and try the sides in lit-first order (most
+            // sun-aligned first) for sunSideFirst landmarks. Other
+            // landmarks keep the old order (their shots already read
+            // correctly — do not reframe the whole suite). Materials
+            // are NOT touched (Phase 4 fixup proved the banyan
+            // material is already correct — this was a lighting angle,
+            // not a material bug).
+            Vector3 sunDir = SunSideDirection();
+            if (lm.sunSideFirst)
             {
+                Debug.Log("[SizeCheck] " + lm.goName + " sun-side order: sunDir=" + sunDir
+                    + (sunDir == Vector3.zero ? " (no directional light — centre-side order kept)" : ""));
+            }
+            int[] sideOrder = new int[] { 0, 1, 2, 3 };
+            if (lm.sunSideFirst && sunDir != Vector3.zero)
+            {
+                // Sort the 4 side dirs by alignment with the sun
+                // (camera on the sun side = sun behind the camera,
+                // canopy front-lit). Simple selection sort — 4 elements.
+                float[] align = new float[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    Vector3 d = Quaternion.Euler(0f, i * 90f, 0f) * toCentre;
+                    d.y = 0f; d.Normalize();
+                    align[i] = Vector3.Dot(d, sunDir);
+                }
+                for (int i = 0; i < 4; i++)
+                    for (int j = i + 1; j < 4; j++)
+                        if (align[sideOrder[j]] > align[sideOrder[i]])
+                        { int t = sideOrder[i]; sideOrder[i] = sideOrder[j]; sideOrder[j] = t; }
+                Debug.Log("[SizeCheck] " + lm.goName + " side order by sun alignment: "
+                    + sideOrder[0] + "(" + align[sideOrder[0]].ToString("F2") + ") "
+                    + sideOrder[1] + "(" + align[sideOrder[1]].ToString("F2") + ") "
+                    + sideOrder[2] + "(" + align[sideOrder[2]].ToString("F2") + ") "
+                    + sideOrder[3] + "(" + align[sideOrder[3]].ToString("F2") + ")");
+            }
+            for (int si = 0; si < 4 && usedSide < 0; si++)
+            {
+                int side = sideOrder[si];
                 Vector3 dir = Quaternion.Euler(0f, side * 90f, 0f) * toCentre;
                 Vector3 pp = b.center + dir * clear;
                 pp.y = 0.5f;
@@ -198,6 +248,29 @@ public class SizeCheckTest
         if (follow != null) follow.enabled = true;
         Debug.Log("[SizeCheck] All " + kLandmarks.Length + " landmarks in range, screenshots rendered");
         yield return null;
+    }
+
+    // Horizontal direction FROM the scene TOWARD the day sun, from the
+    // live Directional Light (DayNightCycle drives it: day = Euler(35,
+    // -30) -> toward-sun ~(0.50, -0.87) XZ, i.e. ENE/N). A directional
+    // light's forward is the direction its rays travel, so toward-sun
+    // is -forward, flattened to XZ. Vector3.zero when no directional
+    // light is found (caller keeps the old side order).
+    private static Vector3 SunSideDirection()
+    {
+        foreach (Light l in Object.FindObjectsOfType<Light>())
+        {
+            if (l == null || l.type != LightType.Directional) continue;
+            Vector3 sunDir = -l.transform.forward;
+            sunDir.y = 0f;
+            if (sunDir.sqrMagnitude < 0.01f) return Vector3.zero;
+            sunDir.Normalize();
+            Debug.Log("[SizeCheck] Directional light '" + l.name + "' forward=" + l.transform.forward
+                + " -> sunDir=" + sunDir);
+            return sunDir;
+        }
+        Debug.LogWarning("[SizeCheck] No Directional Light found — sun-side order unavailable");
+        return Vector3.zero;
     }
 
     // Is this pose usable? The player and the camera must stand clear of

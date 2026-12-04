@@ -735,44 +735,55 @@ public class ScreenshotTest
         Assert.IsTrue(File.Exists(shot19), "Screenshot 19 file missing: " + shot19);
         // Shot 21: hero scale beside House_7 — Nilesh standing next to
         // the new west house so the house height reads against him.
-        // GRAPHICS ROUND FIXUP 6 (2026-12-04): the south vantage
-        // (fixup 5: player (-13.5,7.75) in the 2.5 m gap, camera
-        // (-13.5,14)) FAILED — the player did NOT stay in the gap.
-        // He reads ~500 px left of where (-13.5,7.75) should project,
-        // i.e. pressed against House_7's east wall: the hut's west-wall
-        // AABB (Block, 0.6 m thick, centred on hb.min.x which includes
-        // the 0.44 m roof overhang, so it reaches x=-13.24) leaves only
-        // 0.26 m of free gap, and the movement system pushes the
-        // teleported player out of the overlap. The gap is NOT a
-        // reliable place to stand. The camera itself was fine (open
-        // ground, house/hut both visible, no leaves).
-        // OPEN-GROUND SOUTH-EAST vantage instead: Nilesh stands at
-        // (-14,12.5) on OPEN ground 2.7 m south of House_7's south
-        // face — clear of every blocker: 1.01 m east of House_7's
-        // AABB (-15.01), 0.76 m west of the hut's west-wall AABB
-        // (-13.24), 1.58 m east of the (-21,14) mango canopy (-15.58),
-        // and north of the (-16,21) south-ring mango canopy (z=15.6).
-        // Camera at (-8,2,16) on open ground east of both mangoes
-        // (2.6 m east of the (-16,21) canopy edge), looking
-        // north-west at the midpoint between player and house centre.
-        // The (-12,21) banyan's canopy is high (y 5-13 m), its trunk
-        // 6.4 m away — it does not block a y=2 camera. Player 7.0 m
-        // from the camera (~29% of frame), house ~12.4 m (~37% of
-        // frame, full 4 m height in frame). FOV 50 kept. The player
-        // is teleported back to the recorded spawn pose by the block
+        // PHASE 5 (2026-12-04) — DIAGNOSIS OF THE OLD VANTAGE, from
+        // VillageLayoutData's SAT-verified footprints (no guessing):
+        // the old "open-ground SE" pose (player (-14,12.5), camera
+        // (-8,2,16)) was NEVER open ground. House_5 sits at (-13,13),
+        // yaw -20, 9.04 x 5.80 m — the player at (-14,12.5) is 1.1 m
+        // from its centre, DEEP inside its footprint, and the camera
+        // at (-8,16) sits 1.6 m outside its south-east wall, looking
+        // straight through the house at a player inside it. The "mud
+        // wall" filling the frame IS House_5's wall, 1.6 m from the
+        // lens; the "two tiny feet" are Nilesh pushed out of the
+        // overlap against that wall. The fixup-6 comment checked
+        // House_7, the hut and the mangoes — never House_5, which sits
+        // directly between the camera and the player. The other three
+        // sides are no better: EAST is a 0.6 m slit between House_7's
+        // east face (-13.97) and the hut's west wall (-13.37); SOUTH
+        // is a 0.4-1.9 m wedge between House_7 (z 9.86) and House_5's
+        // north edge; NORTH is a 0.63 m gap to the Clinic (z 5.01)
+        // past House_8. Only WEST is open — jungle-ring trunks at
+        // x=-21, thin posts a camera at y=2.2 looks UNDER (canopy is
+        // y 4-9 m), with a clear stance west of House_7's west face.
+        // So this shot no longer hardcodes a vantage: it SEARCHES the
+        // four sides (SizeCheckTest pattern — try, reject blocked,
+        // take the first clear one), verifies the camera->player ray
+        // geometrically, and FAILS if no side is clear, instead of
+        // silently shooting a wall again. No layout change (Phase 6
+        // owns that if the search ever finds nothing). The player is
+        // teleported back to the recorded spawn pose by the block
         // below (before the dusk/night shots), so this move does not
         // leak into the rest of the test.
-        player.transform.position = new Vector3(-14f, 0.5f, 12.5f);
-        player.transform.rotation = Quaternion.Euler(0f, 60f, 0f);
-        cam.transform.position = new Vector3(-8f, 2f, 16f);
-        cam.transform.LookAt(new Vector3(-15.6f, 2f, 10.1f));
-        // FOV 50 (not the default 60): at 7.0 m the player and the
-        // house both read large without the frame edges pulling in the
-        // field crops (south edge) or the haystacks (east edge). A
-        // narrower FOV also compresses perspective, which HELPS the
-        // scale proof (player 7.0 m from the camera, house ~12.4 m).
-        // The FOV is restored right after the render so the dusk/night
-        // shots keep the default framing.
+        LogOldShot21Diag(); // proves the diagnosis against live bounds
+        Vector3 shot21Player;
+        Vector3 shot21Cam;
+        Vector3 shot21Look;
+        float shot21Yaw;
+        bool shot21Found = FindHeroScalePose(out shot21Player, out shot21Cam, out shot21Look, out shot21Yaw);
+        Assert.IsTrue(shot21Found,
+            "Shot 21: no clear vantage around House_7 — every side is blocked (see [Test] Shot21 search log). Layout change needed, not another vantage.");
+        player.transform.position = shot21Player;
+        player.transform.rotation = Quaternion.Euler(0f, shot21Yaw, 0f);
+        cam.transform.position = shot21Cam;
+        cam.transform.LookAt(shot21Look);
+        // FOV 50 (not the default 60): at ~4.2 m the player reads
+        // ~46% of frame height and the 4 m house (face ~5.8 m out,
+        // roof peak ~23 deg above the view axis) fills most of the
+        // frame — both large without the edges pulling in the field
+        // crops or the haystacks. A narrower FOV also compresses
+        // perspective, which HELPS the scale proof. The FOV is
+        // restored right after the render so the dusk/night shots
+        // keep the default framing.
         float savedFov = cam.fieldOfView;
         cam.fieldOfView = 50f;
         yield return null;
@@ -992,6 +1003,326 @@ public class ScreenshotTest
         y = Mathf.Clamp(y, 0, tex.height - 1);
         Color c = tex.GetPixel(x, y);
         return 0.299f * c.r + 0.587f * c.g + 0.114f * c.b;
+    }
+
+    // PHASE 5 shot 21: pose search around House_7 (SizeCheckTest
+    // pattern). Tries the four sides in W, S, E, N order — west first
+    // because it is the only side with no neighbouring building
+    // (east = hut slit, south = House_5 wedge, north = House_8 /
+    // Clinic gap; see the shot-21 comment in the test). For each side
+    // it tries player standoffs of 1.6 / 2.0 / 2.5 m from the face and
+    // camera distances of (3.2 + houseHeight * 0.25) / 5.5 / 7.0 m
+    // behind the player, and takes the first combination where the
+    // player AND the camera stand clear of every building footprint
+    // and every ring-tree trunk, the camera->player-chest ray is
+    // unobstructed, and the camera->house ray is unobstructed
+    // (excluding House_7 itself — the ray ends at it). Returns false
+    // when nothing is clear, so the test FAILS loudly instead of
+    // shooting another wall.
+    private bool FindHeroScalePose(out Vector3 playerPos, out Vector3 camPos,
+        out Vector3 lookTarget, out float playerYaw)
+    {
+        playerPos = Vector3.zero; camPos = Vector3.zero; lookTarget = Vector3.zero; playerYaw = 0f;
+        GameObject house7 = GameObject.Find("House_7");
+        if (house7 == null)
+        {
+            Debug.LogWarning("[Test] Shot21: House_7 missing — cannot frame the hero-scale shot");
+            return false;
+        }
+        Bounds b7;
+        if (!TryShotBounds(house7, out b7))
+        {
+            Debug.LogWarning("[Test] Shot21: House_7 has no renderers");
+            return false;
+        }
+        System.Collections.Generic.List<Bounds> occluders;
+        System.Collections.Generic.List<string> occluderNames;
+        CollectShotOccluders(out occluders, out occluderNames);
+        System.Collections.Generic.List<Vector3> trunks = CollectShotTrunks();
+        Debug.Log("[Test] Shot21 House_7 bounds=" + b7.ToString()
+            + " occluders=" + occluders.Count + " trunks=" + trunks.Count);
+        float houseH = b7.size.y;
+        float camDist0 = 3.2f + houseH * 0.25f; // SizeCheckTest framing
+        Vector3[] sides = new Vector3[]
+        {
+            new Vector3(-1f, 0f, 0f), new Vector3(0f, 0f, 1f),
+            new Vector3(1f, 0f, 0f), new Vector3(0f, 0f, -1f),
+        };
+        string[] sideNames = new string[] { "W", "S", "E", "N" };
+        float[] standoffs = new float[] { 1.6f, 2.0f, 2.5f };
+        float[] camDists = new float[] { camDist0, 5.5f, 7.0f };
+        for (int s = 0; s < sides.Length; s++)
+        {
+            Vector3 dir = sides[s];
+            float face = (Mathf.Abs(dir.x) > 0.5f) ? b7.extents.x : b7.extents.z;
+            foreach (float off in standoffs)
+            {
+                Vector3 pp = b7.center + dir * (face + off);
+                pp.y = 0.5f;
+                foreach (float cd in camDists)
+                {
+                    Vector3 cp = pp + dir * cd + new Vector3(0f, 1.7f, 0f);
+                    Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
+                    Vector3 objPoint = new Vector3(b7.center.x, b7.min.y + houseH * 0.35f, b7.center.z);
+                    Vector3 lt = (chest + objPoint) * 0.5f;
+                    string why;
+                    if (!ShotPoseClear(pp, cp, chest, lt, occluders, occluderNames, trunks, out why))
+                    {
+                        Debug.Log("[Test] Shot21 side " + sideNames[s] + " off=" + off + " camDist=" + cd.ToString("F1")
+                            + " REJECTED: " + why);
+                        continue;
+                    }
+                    playerPos = pp; camPos = cp; lookTarget = lt;
+                    // Profile yaw: face 90 degrees off the view
+                    // direction so Nilesh's full height reads against
+                    // the house face (not foreshortened, not back-on).
+                    Vector3 view = lt - cp; view.y = 0f;
+                    if (view.sqrMagnitude < 0.01f) view = dir;
+                    view.Normalize();
+                    Vector3 prof = new Vector3(-view.z, 0f, view.x);
+                    playerYaw = Mathf.Atan2(prof.x, prof.z) * Mathf.Rad2Deg;
+                    Debug.Log("[Test] Shot21 CHOSEN side " + sideNames[s] + " off=" + off + " camDist=" + cd.ToString("F1")
+                        + " player=" + pp + " cam=" + cp + " look=" + lt + " yaw=" + playerYaw.ToString("F0"));
+                    LogShotRayDiag("shot21", cp, chest, occluders, occluderNames, trunks);
+                    return true;
+                }
+            }
+        }
+        Debug.LogWarning("[Test] Shot21: no clear side — all 4 sides rejected (see log above)");
+        return false;
+    }
+
+    // Is this pose usable? Player + camera stand clear of every
+    // building footprint (XZ, padded) and every trunk (radial), and
+    // both rays — camera->player chest and camera->look target — miss
+    // every building (except House_7 on the look ray, which ends at
+    // it) and every trunk. Returns false with the reason in `why`.
+    private bool ShotPoseClear(Vector3 playerPos, Vector3 camPos, Vector3 chest, Vector3 lookTarget,
+        System.Collections.Generic.List<Bounds> occluders,
+        System.Collections.Generic.List<string> names,
+        System.Collections.Generic.List<Vector3> trunks, out string why)
+    {
+        why = "";
+        foreach (Bounds b in occluders)
+        {
+            if (ShotPointInAABBXZ(playerPos, b, 0.5f)) { why = "player inside building footprint " + b.ToString(); return false; }
+            if (ShotPointInAABBXZ(camPos, b, 0.3f)) { why = "camera inside building footprint " + b.ToString(); return false; }
+        }
+        foreach (Vector3 t in trunks)
+        {
+            if (FlatDist(playerPos, t) < 0.8f) { why = "player " + FlatDist(playerPos, t).ToString("F2") + " m from trunk at " + t; return false; }
+            if (FlatDist(camPos, t) < 0.8f) { why = "camera " + FlatDist(camPos, t).ToString("F2") + " m from trunk at " + t; return false; }
+        }
+        for (int i = 0; i < occluders.Count; i++)
+        {
+            Bounds padded = new Bounds(occluders[i].center, occluders[i].size + new Vector3(0.4f, 0.4f, 0.4f));
+            float tHit;
+            if (ShotSegmentHitT(camPos, chest, padded, out tHit))
+            { why = "camera->player ray hits " + names[i] + " at t=" + tHit.ToString("F2"); return false; }
+            if (names[i] == "House_7") continue;
+            if (ShotSegmentHitT(camPos, lookTarget, padded, out tHit))
+            { why = "camera->house ray hits " + names[i] + " at t=" + tHit.ToString("F2"); return false; }
+        }
+        foreach (Vector3 t in trunks)
+        {
+            if (ShotSegmentPointDist2D(camPos, chest, t) < 0.5f)
+            { why = "camera->player ray passes " + ShotSegmentPointDist2D(camPos, chest, t).ToString("F2") + " m from trunk at " + t; return false; }
+            if (ShotSegmentPointDist2D(camPos, lookTarget, t) < 0.5f)
+            { why = "camera->house ray passes " + ShotSegmentPointDist2D(camPos, lookTarget, t).ToString("F2") + " m from trunk at " + t; return false; }
+        }
+        return true;
+    }
+
+    // PHASE 5 shot 21: CameraRay diag — logs the FIRST occluder on
+    // the shot-camera -> player ray (name + hit point + distance),
+    // or CLEAR. Called for the chosen pose (must print CLEAR — the
+    // geometric proof the search already enforced) and for the old
+    // vantage (must name House_5 — the diagnosis, in the CI log).
+    private void LogShotRayDiag(string tag, Vector3 camPos, Vector3 target,
+        System.Collections.Generic.List<Bounds> occluders,
+        System.Collections.Generic.List<string> names,
+        System.Collections.Generic.List<Vector3> trunks)
+    {
+        string first = "CLEAR";
+        float firstT = float.MaxValue;
+        Vector3 firstPoint = Vector3.zero;
+        for (int i = 0; i < occluders.Count; i++)
+        {
+            Bounds padded = new Bounds(occluders[i].center, occluders[i].size + new Vector3(0.4f, 0.4f, 0.4f));
+            float tHit;
+            if (ShotSegmentHitT(camPos, target, padded, out tHit) && tHit < firstT)
+            {
+                firstT = tHit;
+                first = names[i] + " (building)";
+                firstPoint = Vector3.Lerp(camPos, target, tHit);
+            }
+        }
+        foreach (Vector3 t in trunks)
+        {
+            float d = ShotSegmentPointDist2D(camPos, target, t);
+            if (d < 0.5f)
+            {
+                float approxT = ApproxSegmentT(camPos, target, t);
+                if (approxT < firstT)
+                {
+                    firstT = approxT;
+                    first = "trunk at " + t;
+                    firstPoint = Vector3.Lerp(camPos, target, approxT);
+                }
+            }
+        }
+        float dist = (first == "CLEAR") ? -1f : Vector3.Distance(camPos, firstPoint);
+        Debug.Log("[Test] ShotRayDiag " + tag + ": cam=" + camPos + " target=" + target
+            + " firstOccluder=" + first
+            + (first == "CLEAR" ? "" : (" hitPoint=" + firstPoint + " dist=" + dist.ToString("F2") + " m")));
+    }
+
+    // Proves the old-vantage diagnosis against LIVE rendered bounds
+    // (not the layout table): the old camera (-8,2,16) and player
+    // (-14,12.5) against every building's bounds. Logs whether either
+    // endpoint sits INSIDE a building, then the first occluder on the
+    // camera->player ray. Pure logging — no assert (the old vantage
+    // is gone; this is the paper trail for the fixup-6 failure).
+    private void LogOldShot21Diag()
+    {
+        Vector3 oldCam = new Vector3(-8f, 2f, 16f);
+        Vector3 oldPlayer = new Vector3(-14f, 1.7f, 12.5f);
+        System.Collections.Generic.List<Bounds> occluders;
+        System.Collections.Generic.List<string> names;
+        CollectShotOccluders(out occluders, out names);
+        System.Collections.Generic.List<Vector3> trunks = CollectShotTrunks();
+        for (int i = 0; i < occluders.Count; i++)
+        {
+            Bounds b = occluders[i];
+            if (oldCam.x > b.min.x && oldCam.x < b.max.x && oldCam.z > b.min.z && oldCam.z < b.max.z
+                && oldCam.y > b.min.y && oldCam.y < b.max.y)
+                Debug.Log("[Test] Shot21OldDiag: CAMERA INSIDE " + names[i] + " bounds=" + b.ToString());
+            if (oldPlayer.x > b.min.x && oldPlayer.x < b.max.x && oldPlayer.z > b.min.z && oldPlayer.z < b.max.z
+                && oldPlayer.y > b.min.y && oldPlayer.y < b.max.y)
+                Debug.Log("[Test] Shot21OldDiag: PLAYER INSIDE " + names[i] + " bounds=" + b.ToString());
+        }
+        LogShotRayDiag("shot21-OLD", oldCam, oldPlayer, occluders, names, trunks);
+    }
+
+    // Building occluders for the shot-21 search/diag: every big
+    // building's LIVE rendered bounds (axis-aligned — conservative
+    // for rotated houses like House_5, which is exactly what the
+    // old vantage missed).
+    private void CollectShotOccluders(out System.Collections.Generic.List<Bounds> occluders,
+        out System.Collections.Generic.List<string> names)
+    {
+        occluders = new System.Collections.Generic.List<Bounds>();
+        names = new System.Collections.Generic.List<string>();
+        foreach (string n in new string[] { "House_Player", "House_2", "House_3", "House_4",
+            "House_5", "House_6", "House_7", "House_8", "House_9", "House_10", "House_12",
+            "Temple", "Haveli", "School", "Clinic" })
+        {
+            GameObject o = GameObject.Find(n);
+            Bounds ob;
+            if (o == null || !TryShotBounds(o, out ob)) continue;
+            occluders.Add(ob);
+            names.Add(n);
+        }
+    }
+
+    // Tree trunks for the shot-21 search/diag: hero trees + ring
+    // clones (named *_Ring), all direct children of Village. The
+    // far-source templates (Tree_MangoFar, at (0,0,-80)) are excluded
+    // by the name filter. Canopy is deliberately NOT an occluder
+    // here — a ray at y~2 passes under it (SizeCheckTest lesson);
+    // only the thin trunk post can block the shot.
+    private System.Collections.Generic.List<Vector3> CollectShotTrunks()
+    {
+        var trunks = new System.Collections.Generic.List<Vector3>();
+        GameObject village = GameObject.Find("Village");
+        Transform villageT = village != null ? village.transform : null;
+        if (villageT == null) return trunks;
+        foreach (Transform t in Object.FindObjectsOfType<Transform>())
+        {
+            if (t == null || t.parent != villageT) continue;
+            string tn = t.name;
+            if (tn == "Tree_Mango" || tn == "Tree_Banyan" || tn.EndsWith("_Ring"))
+                trunks.Add(t.position);
+        }
+        return trunks;
+    }
+
+    // Union of every renderer bounds under go (same measure as
+    // SizeCheckTest.TryRenderedBounds). False if none.
+    private static bool TryShotBounds(GameObject go, out Bounds bounds)
+    {
+        bounds = new Bounds();
+        Renderer[] rs = go.GetComponentsInChildren<Renderer>();
+        if (rs.Length == 0) return false;
+        bounds = rs[0].bounds;
+        for (int i = 1; i < rs.Length; i++) bounds.Encapsulate(rs[i].bounds);
+        return true;
+    }
+
+    // Is the point (XZ only) inside the box's footprint? Only
+    // meaningful when the point is below the box's top (a camera
+    // above a roof is fine — but our camera is at 2.2 m, below every
+    // roof here). (SizeCheckTest.PointInAABBXZ, same rule.)
+    private static bool ShotPointInAABBXZ(Vector3 p, Bounds b, float pad)
+    {
+        if (p.y > b.max.y) return false;
+        return p.x > b.min.x - pad && p.x < b.max.x + pad
+            && p.z > b.min.z - pad && p.z < b.max.z + pad;
+    }
+
+    // Does the segment a->c intersect the box, and at what t?
+    // Slab method; starting inside the box counts as a hit at t=0.
+    // (SizeCheckTest.SegmentHitsAABB, extended to return t.)
+    private static bool ShotSegmentHitT(Vector3 a, Vector3 c, Bounds b, out float tHit)
+    {
+        tHit = 0f;
+        Vector3 d = c - a;
+        float tmin = 0f, tmax = 1f;
+        if (!ShotSlab(a.x, d.x, b.min.x, b.max.x, ref tmin, ref tmax)) return false;
+        if (!ShotSlab(a.y, d.y, b.min.y, b.max.y, ref tmin, ref tmax)) return false;
+        if (!ShotSlab(a.z, d.z, b.min.z, b.max.z, ref tmin, ref tmax)) return false;
+        tHit = tmin;
+        return true;
+    }
+
+    private static bool ShotSlab(float o, float d, float mn, float mx, ref float tmin, ref float tmax)
+    {
+        if (Mathf.Abs(d) < 1e-8f) return o >= mn && o <= mx;
+        float t1 = (mn - o) / d, t2 = (mx - o) / d;
+        if (t1 > t2) { float t = t1; t1 = t2; t2 = t; }
+        tmin = Mathf.Max(tmin, t1);
+        tmax = Mathf.Min(tmax, t2);
+        return tmin <= tmax;
+    }
+
+    // XZ distance between two points (trunk clearance is radial — a
+    // square pad around a 0.7 m post would reject good stances).
+    private static float FlatDist(Vector3 a, Vector3 b)
+    {
+        return new Vector2(a.x - b.x, a.z - b.z).magnitude;
+    }
+
+    // 2D (XZ) distance from point p to segment a->b (trunk clearance
+    // on rays — the trunk is a thin post, not a wall).
+    private static float ShotSegmentPointDist2D(Vector3 a, Vector3 b, Vector3 p)
+    {
+        Vector2 ab = new Vector2(b.x - a.x, b.z - a.z);
+        Vector2 ap = new Vector2(p.x - a.x, p.z - a.z);
+        float lenSq = ab.sqrMagnitude;
+        if (lenSq < 1e-8f) return ap.magnitude;
+        float t = Mathf.Clamp01(Vector2.Dot(ap, ab) / lenSq);
+        Vector2 closest = new Vector2(a.x, a.z) + ab * t;
+        return Vector2.Distance(closest, new Vector2(p.x, p.z));
+    }
+
+    // Parameter t of the closest approach of p to segment a->b (2D).
+    private static float ApproxSegmentT(Vector3 a, Vector3 b, Vector3 p)
+    {
+        Vector2 ab = new Vector2(b.x - a.x, b.z - a.z);
+        Vector2 ap = new Vector2(p.x - a.x, p.z - a.z);
+        float lenSq = ab.sqrMagnitude;
+        if (lenSq < 1e-8f) return 0f;
+        return Mathf.Clamp01(Vector2.Dot(ap, ab) / lenSq);
     }
 
     // Synchronous screenshot: renders the camera into a RenderTexture and
