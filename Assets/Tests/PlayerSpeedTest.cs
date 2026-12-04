@@ -28,6 +28,72 @@ public class PlayerSpeedTest
     private float m_mean;
     private float m_max;
 
+    // PHASE 2 (2026-12-04): test isolation for the run-displacement
+    // flake. The run SPEED was a correct 6.34 m/s in both failing runs,
+    // but displacement was 3.12 m / 2.10 m vs the 4 m floor — the player
+    // spawns at the chowk (0,0) and runs +Z straight into Meera, the
+    // Horse and Villager_Man, whose spawns and wander routes sit ON the
+    // north lane. The displacement assert measures whether the player
+    // MOVES, not whether the lane is empty, so the lane is cleared
+    // first: every NPC routine, animal roam and the monster is frozen
+    // and parked at (-19,-19) — the far SW corner ScreenshotTest
+    // already proved clear — with its dynamic blocker unregistered.
+    // (VillageColliders reads the blocker position live from the
+    // Transform, so the teleport moves the blocker even while the
+    // routine is disabled; MonsterKnock lives on the VillageBuilder
+    // object, so its monster model comes from its public `monster`
+    // field.) The speed asserts are input-driven and unaffected.
+    // Restored in finally, so the scene is left as found.
+    private System.Collections.Generic.List<Behaviour> m_frozenMovers;
+    private System.Collections.Generic.List<Transform> m_parkedMovers;
+    private System.Collections.Generic.List<Vector3> m_parkedFrom;
+
+    private void FreezeAndParkMovers(Component pc)
+    {
+        m_frozenMovers = new System.Collections.Generic.List<Behaviour>();
+        m_parkedMovers = new System.Collections.Generic.List<Transform>();
+        m_parkedFrom = new System.Collections.Generic.List<Vector3>();
+        System.Reflection.Assembly asm = pc.GetType().Assembly;
+        System.Type vcType = asm.GetType("VillageColliders");
+        System.Reflection.MethodInfo unregister = vcType != null
+            ? vcType.GetMethod("UnregisterDynamic",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            : null;
+        foreach (string typeName in new string[] { "NpcRoutine", "AnimalRoam", "MonsterKnock" })
+        {
+            System.Type t = asm.GetType(typeName);
+            if (t == null) continue;
+            foreach (Object o in Object.FindObjectsOfType(t))
+            {
+                Behaviour b = o as Behaviour;
+                if (b == null) continue;
+                if (b.enabled) { b.enabled = false; m_frozenMovers.Add(b); }
+                Transform mover = b.transform;
+                if (typeName == "MonsterKnock")
+                {
+                    System.Reflection.FieldInfo mf = t.GetField("monster");
+                    Transform mt = mf != null ? mf.GetValue(b) as Transform : null;
+                    if (mt != null) mover = mt;
+                }
+                m_parkedMovers.Add(mover);
+                m_parkedFrom.Add(mover.position);
+                mover.position = new Vector3(-19f, 0f, -19f);
+                if (unregister != null) unregister.Invoke(null, new object[] { mover });
+            }
+        }
+        Debug.Log("[PlayerSpeedTest] Froze + parked " + m_frozenMovers.Count + " movers off the north lane");
+    }
+
+    private void RestoreMovers()
+    {
+        if (m_parkedMovers != null)
+            for (int i = 0; i < m_parkedMovers.Count; i++)
+                if (m_parkedMovers[i] != null) m_parkedMovers[i].position = m_parkedFrom[i];
+        if (m_frozenMovers != null)
+            foreach (Behaviour b in m_frozenMovers) { if (b != null) b.enabled = true; }
+        m_frozenMovers = null; m_parkedMovers = null; m_parkedFrom = null;
+    }
+
     [UnityTest]
     public IEnumerator PlayerGroundSpeedsAreApproved()
     {
@@ -93,7 +159,13 @@ public class PlayerSpeedTest
         // is 4 m (a stuck player displaces ~0). Jog/walk assert only
         // the commanded speed (CurrentSpeed is input-driven, so a
         // wall does not change the reading).
-
+        // PHASE 2: the lane is cleared of movers first (see
+        // FreezeAndParkMovers above) — the displacement must measure
+        // the player's movement, not which NPC happened to stand in
+        // the lane. Clear-lane displacement is ~12 m, 3x the floor.
+        FreezeAndParkMovers(pc);
+        try
+        {
         // Run: full stick + RUN held. Target = Lerp(3.5, 6.5, 1.0) = 6.5.
         // ROUND 6: the user ordered faster movement after v1.0.7 (walk/run
         // far too slow on the phone). Accel 5 m/s^2 reaches 6.5 in 1.3 s,
@@ -136,6 +208,11 @@ public class PlayerSpeedTest
         moveField.SetValue(pc, Vector2.zero);
         runField.SetValue(pc, false);
         yield return null;
+        }
+        finally
+        {
+            RestoreMovers();
+        }
     }
 
     // Drives the player for `seconds`, setting the inputs EVERY frame

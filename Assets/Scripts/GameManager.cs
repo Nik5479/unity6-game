@@ -221,6 +221,14 @@ public class GameManager : MonoBehaviour
             return;
         }
         isOver = true;
+        // PHASE 2 (2026-12-04): disable the player, mirroring GameOver —
+        // Nov 8 audit minor: Survived() left the player walking after the
+        // win banner. TryInteract/ToggleLock already return early when
+        // isOver, but the joystick still drove the player.
+        if (player != null)
+        {
+            player.enabled = false;
+        }
         if (ui != null)
         {
             ui.ShowCenter("SUBAH HO GAYI\nTum raat bhar bach gaye!", false);

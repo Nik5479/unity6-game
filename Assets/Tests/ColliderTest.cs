@@ -37,6 +37,67 @@ public class ColliderTest
     private MethodInfo canMoveTo;
     private MethodInfo canMoveToDynamic;
 
+    // PHASE 2 (2026-12-04): test isolation for the door walk-in.
+    // Phase (b) freezes the movers, but its finally re-enabled them
+    // before phase (c) — and the Wolf (home (-6,8), roam r4) wandered
+    // into the doorway and trapped the player at the start spot (run
+    // 47334059049: this test AND AuditLogicTest both ended at the
+    // teleport spot). Phase (c) now freezes + parks every mover itself
+    // (same pattern as PlayerSpeedTest: NPC routines, animal roams and
+    // the monster, parked at (-19,-19) with blockers unregistered) and
+    // restores in finally. MonsterKnock lives on the VillageBuilder
+    // object, so its monster model comes from its public `monster`
+    // field.
+    private System.Collections.Generic.List<Behaviour> m_frozenMovers;
+    private System.Collections.Generic.List<Transform> m_parkedMovers;
+    private System.Collections.Generic.List<Vector3> m_parkedFrom;
+
+    private void FreezeAndParkMovers(Component pc)
+    {
+        m_frozenMovers = new System.Collections.Generic.List<Behaviour>();
+        m_parkedMovers = new System.Collections.Generic.List<Transform>();
+        m_parkedFrom = new System.Collections.Generic.List<Vector3>();
+        System.Reflection.Assembly asm = pc.GetType().Assembly;
+        System.Type vc = vcType ?? asm.GetType("VillageColliders");
+        System.Reflection.MethodInfo unregister = vc != null
+            ? vc.GetMethod("UnregisterDynamic",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            : null;
+        foreach (string typeName in new string[] { "NpcRoutine", "AnimalRoam", "MonsterKnock" })
+        {
+            System.Type t = asm.GetType(typeName);
+            if (t == null) continue;
+            foreach (Object o in Object.FindObjectsOfType(t))
+            {
+                Behaviour b = o as Behaviour;
+                if (b == null) continue;
+                if (b.enabled) { b.enabled = false; m_frozenMovers.Add(b); }
+                Transform mover = b.transform;
+                if (typeName == "MonsterKnock")
+                {
+                    System.Reflection.FieldInfo mf = t.GetField("monster");
+                    Transform mt = mf != null ? mf.GetValue(b) as Transform : null;
+                    if (mt != null) mover = mt;
+                }
+                m_parkedMovers.Add(mover);
+                m_parkedFrom.Add(mover.position);
+                mover.position = new Vector3(-19f, 0f, -19f);
+                if (unregister != null) unregister.Invoke(null, new object[] { mover });
+            }
+        }
+        Debug.Log("[ColliderTest] Froze + parked " + m_frozenMovers.Count + " movers off the door approach");
+    }
+
+    private void RestoreMovers()
+    {
+        if (m_parkedMovers != null)
+            for (int i = 0; i < m_parkedMovers.Count; i++)
+                if (m_parkedMovers[i] != null) m_parkedMovers[i].position = m_parkedFrom[i];
+        if (m_frozenMovers != null)
+            foreach (Behaviour b in m_frozenMovers) { if (b != null) b.enabled = true; }
+        m_frozenMovers = null; m_parkedMovers = null; m_parkedFrom = null;
+    }
+
     [UnityTest]
     public IEnumerator Round6CollidersBlockAndDoor()
     {
@@ -211,6 +272,12 @@ public class ColliderTest
     // Follows the ScreenshotTest door walk-in (real TryInteract path).
     private IEnumerator DoorEnterablePhase(GameObject player, Camera cam, Component pc)
     {
+        // PHASE 2: freeze + park every mover before the drive (see the
+        // field comment) — a roaming animal in the doorway reads as a
+        // "door impassable" failure, not a blocker proof.
+        FreezeAndParkMovers(pc);
+        try
+        {
         Component gm = FindComponent("GameManager");
         Assert.IsNotNull(gm, "GameManager not found for door test");
         GameObject doorObj = GameObject.Find("Door_Player");
@@ -246,18 +313,22 @@ public class ColliderTest
         // the door centre, not hardcoded).
         FieldInfo moveField = pc.GetType().GetField("moveInput");
         Assert.IsNotNull(moveField, "moveInput field missing for door walk-in");
-        float yaw = cam.transform.eulerAngles.y * Mathf.Deg2Rad;
-        Vector3 fwd = new Vector3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
-        Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
-        Vector3 want = new Vector3(doorCenter.x - player.transform.position.x, 0f,
+        // PHASE 2: the world-space drive direction is fixed ONCE (due
+        // west, through the doorway), but the camera-relative input is
+        // recomputed EVERY frame from the live camera yaw — CameraFollow
+        // auto-centres while the player moves, so a (h,v) fixed at
+        // drive start steers off the 0.20 m doorway band as the camera
+        // yaw drifts.
+        Vector3 wantDir = new Vector3(doorCenter.x - player.transform.position.x, 0f,
             doorCenter.z - player.transform.position.z);
-        want.Normalize();
-        float h = Vector3.Dot(want, right);
-        float v = Vector3.Dot(want, fwd);
+        wantDir.Normalize();
         float drive = 0f;
         while (drive < 2.5f)
         {
-            moveField.SetValue(pc, new Vector2(h, v));
+            float yawLive = cam.transform.eulerAngles.y * Mathf.Deg2Rad;
+            Vector3 fwdLive = new Vector3(Mathf.Sin(yawLive), 0f, Mathf.Cos(yawLive));
+            Vector3 rightLive = new Vector3(fwdLive.z, 0f, -fwdLive.x);
+            moveField.SetValue(pc, new Vector2(Vector3.Dot(wantDir, rightLive), Vector3.Dot(wantDir, fwdLive)));
             yield return null;
             drive += Time.deltaTime;
         }
@@ -272,6 +343,11 @@ public class ColliderTest
         Assert.IsTrue(insideRes,
             "Player did NOT get inside the house after driving through the open door (at " + player.transform.position + ")");
         Debug.Log("[ColliderTest] DoorEnterable PASS — closed blocks, open lets the player in");
+        }
+        finally
+        {
+            RestoreMovers();
+        }
     }
 
     // CanMoveTo at ground level (pos.y = player centre 0.5 m), radius 0.45 m.

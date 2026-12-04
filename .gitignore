@@ -38,3 +38,7 @@ crashlytics-build.properties
 .DS_Store
 Thumbs.db
 fix-backups/
+
+# CI test-scene residue (Unity Test Runner) — never commit.
+Assets/InitTestScene*.unity
+Assets/InitTestScene*.unity.meta

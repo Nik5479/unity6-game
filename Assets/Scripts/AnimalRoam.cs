@@ -178,11 +178,23 @@ public class AnimalRoam : MonoBehaviour
 
     private void PickTarget()
     {
-        float a = Random.Range(0f, Mathf.PI * 2f);
-        float r = Random.Range(0.5f, 1f) * roamRadius;
-        target = home + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r);
-        target.x = Mathf.Clamp(target.x, -21f, 21f);
-        target.z = Mathf.Clamp(target.z, -21f, 21f);
+        // PHASE 2 (2026-12-04): a target inside a wall/house made the
+        // animal press against it until the 1.5 s stuck give-up fired —
+        // with long pauses, a cow could cover < 1 m in the MovementTest's
+        // 16 s window (0.89 m seen in CI) even though the roam code ran.
+        // Targets are now retried until walkable (static colliders only;
+        // the direct-steer slide still handles the rest). If no valid
+        // target turns up, the last pick is kept — the old behaviour —
+        // so this can only improve target quality, never strand an animal.
+        for (int i = 0; i < 8; i++)
+        {
+            float a = Random.Range(0f, Mathf.PI * 2f);
+            float r = Random.Range(0.5f, 1f) * roamRadius;
+            target = home + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r);
+            target.x = Mathf.Clamp(target.x, -21f, 21f);
+            target.z = Mathf.Clamp(target.z, -21f, 21f);
+            if (VillageColliders.CanMoveTo(target, 0.4f)) break;
+        }
     }
 
     private void SetWolfClip(string name)

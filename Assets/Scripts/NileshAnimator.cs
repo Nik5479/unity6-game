@@ -42,8 +42,13 @@ public class NileshAnimator : MonoBehaviour
         AddClip("NileshWalk");
         AddClip("NileshRun");
         // OVERNIGHT R3: Sprint was remapped long ago but never loaded
-        // (audit 2.2); CrouchWalk + Jump are remapped by the CI remap
-        // test (RemapAnimationsTest) from the repo Mixamo FBX.
+        // (audit 2.2); CrouchWalk + Jump have NO committed clips — the
+        // remap that was supposed to make them never landed, and the
+        // Mixamo FBX sources left the repo in Phase 2 (2026-12-04; the
+        // .anim clips in Resources/Animations are the committed artifacts,
+        // the FBX survive only in git history). The animator falls back
+        // to Walk for crouch and to no jump clip — that is the honest
+        // state, not a failure of the remap test.
         AddClip("NileshSprint");
         AddClip("NileshCrouchWalk");
         AddClip("NileshJump");

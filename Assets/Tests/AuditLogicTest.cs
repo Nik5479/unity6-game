@@ -48,6 +48,63 @@ public class AuditLogicTest
         return go.GetComponent(typeName);
     }
 
+    // PHASE 2 (2026-12-04): test isolation — freeze + park every mover
+    // (same pattern as PlayerSpeedTest / ColliderTest: NPC routines,
+    // animal roams and the monster, parked at (-19,-19) with blockers
+    // unregistered). MonsterKnock lives on the VillageBuilder object,
+    // so its monster model comes from its public `monster` field.
+    private System.Collections.Generic.List<Behaviour> m_frozenMovers;
+    private System.Collections.Generic.List<Transform> m_parkedMovers;
+    private System.Collections.Generic.List<Vector3> m_parkedFrom;
+
+    private void FreezeAndParkMovers()
+    {
+        m_frozenMovers = new System.Collections.Generic.List<Behaviour>();
+        m_parkedMovers = new System.Collections.Generic.List<Transform>();
+        m_parkedFrom = new System.Collections.Generic.List<Vector3>();
+        System.Type anchor = GetGameType("NpcRoutine");
+        System.Reflection.Assembly asm = anchor != null ? anchor.Assembly
+            : typeof(AuditLogicTest).Assembly;
+        System.Type vcType = GetGameType("VillageColliders");
+        System.Reflection.MethodInfo unregister = vcType != null
+            ? vcType.GetMethod("UnregisterDynamic",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            : null;
+        foreach (string typeName in new string[] { "NpcRoutine", "AnimalRoam", "MonsterKnock" })
+        {
+            System.Type t = asm.GetType(typeName);
+            if (t == null) continue;
+            foreach (Object o in Object.FindObjectsOfType(t))
+            {
+                Behaviour b = o as Behaviour;
+                if (b == null) continue;
+                if (b.enabled) { b.enabled = false; m_frozenMovers.Add(b); }
+                Transform mover = b.transform;
+                if (typeName == "MonsterKnock")
+                {
+                    System.Reflection.FieldInfo mf = t.GetField("monster");
+                    Transform mt = mf != null ? mf.GetValue(b) as Transform : null;
+                    if (mt != null) mover = mt;
+                }
+                m_parkedMovers.Add(mover);
+                m_parkedFrom.Add(mover.position);
+                mover.position = new Vector3(-19f, 0f, -19f);
+                if (unregister != null) unregister.Invoke(null, new object[] { mover });
+            }
+        }
+        Debug.Log("[Audit] Froze + parked " + m_frozenMovers.Count + " movers off the door approach");
+    }
+
+    private void RestoreMovers()
+    {
+        if (m_parkedMovers != null)
+            for (int i = 0; i < m_parkedMovers.Count; i++)
+                if (m_parkedMovers[i] != null) m_parkedMovers[i].position = m_parkedFrom[i];
+        if (m_frozenMovers != null)
+            foreach (Behaviour b in m_frozenMovers) { if (b != null) b.enabled = true; }
+        m_frozenMovers = null; m_parkedMovers = null; m_parkedFrom = null;
+    }
+
     [UnityTest]
     public IEnumerator AuditLogic()
     {
@@ -138,21 +195,35 @@ public class AuditLogicTest
         // (f) Drive through the open doorway (direction derived from the
         // door centre, not hardcoded) and HARD-assert the player ends up
         // INSIDE the house.
+        // PHASE 2 (2026-12-04): freeze + park every mover before the
+        // drive — the Wolf (home (-6,8), roam r4) wandered into the
+        // doorway and trapped the player at the start spot in run
+        // 47334059049, failing this B1 assert (same root cause as
+        // ColliderTest's door phase; ScreenshotTest already proved the
+        // freeze + park fix). Restored in finally after the walk-speed
+        // section; the remaining checks are log-only / static.
+        FreezeAndParkMovers();
+        try
+        {
         yield return null;
         Camera cam = Camera.main;
-        float yaw = cam != null ? cam.transform.eulerAngles.y * Mathf.Deg2Rad : 0f;
-        Vector3 fwd = new Vector3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
-        Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
-        Vector3 want = new Vector3(doorCenter.x - player.transform.position.x, 0f, doorCenter.z - player.transform.position.z);
-        want.Normalize();
-        float h = Vector3.Dot(want, right);
-        float v = Vector3.Dot(want, fwd);
-        Debug.Log("[Audit] Driving through door: input=(" + h + "," + v + ")");
+        // PHASE 2: the world-space drive direction is fixed ONCE (due
+        // west, through the doorway), but the camera-relative input is
+        // recomputed EVERY frame from the live camera yaw — CameraFollow
+        // auto-centres while the player moves, so a (h,v) fixed at
+        // drive start steers off the 0.20 m doorway band as the camera
+        // yaw drifts.
+        Vector3 wantDir = new Vector3(doorCenter.x - player.transform.position.x, 0f, doorCenter.z - player.transform.position.z);
+        wantDir.Normalize();
+        Debug.Log("[Audit] Driving through door: dir=" + wantDir);
         Vector3 startPos = player.transform.position;
         float driveT = 0f;
         while (driveT < 3f)
         {
-            moveInputField.SetValue(pc, new Vector2(h, v));
+            float yawLive = cam != null ? cam.transform.eulerAngles.y * Mathf.Deg2Rad : 0f;
+            Vector3 fwdLive = new Vector3(Mathf.Sin(yawLive), 0f, Mathf.Cos(yawLive));
+            Vector3 rightLive = new Vector3(fwdLive.z, 0f, -fwdLive.x);
+            moveInputField.SetValue(pc, new Vector2(Vector3.Dot(wantDir, rightLive), Vector3.Dot(wantDir, fwdLive)));
             yield return null;
             driveT += Time.deltaTime;
         }
@@ -173,12 +244,14 @@ public class AuditLogicTest
         // ---- Walk speed: open ground, full forward input, 2 s ----
         player.transform.position = new Vector3(0f, 0.5f, 0f);
         yield return null;
-        yaw = cam != null ? cam.transform.eulerAngles.y * Mathf.Deg2Rad : 0f;
-        fwd = new Vector3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
-        right = new Vector3(fwd.z, 0f, -fwd.x);
-        want = fwd; // drive along camera forward
-        h = Vector3.Dot(want, right);
-        v = Vector3.Dot(want, fwd);
+        // PHASE 2: these were declared in the old (f) drive block; the
+        // drive now uses wantDir, so they are declared here instead.
+        float yaw = cam != null ? cam.transform.eulerAngles.y * Mathf.Deg2Rad : 0f;
+        Vector3 fwd = new Vector3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
+        Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+        Vector3 want = fwd; // drive along camera forward
+        float h = Vector3.Dot(want, right);
+        float v = Vector3.Dot(want, fwd);
         Vector3 wStart = player.transform.position;
         float wt = 0f;
         while (wt < 2f)
@@ -191,6 +264,11 @@ public class AuditLogicTest
         Vector3 wEnd = player.transform.position;
         float dist = Vector3.Distance(new Vector3(wStart.x, 0, wStart.z), new Vector3(wEnd.x, 0, wEnd.z));
         Debug.Log("[Audit] Walk speed: " + dist + " m in " + wt + " s = " + (dist / wt) + " m/s (jog constant is 2.5 m/s)");
+        }
+        finally
+        {
+            RestoreMovers();
+        }
 
         // ---- Overlaps via renderer bounds ----
         CheckOverlap("Wolf", "Chicken_1", "O1 wolf/chicken");

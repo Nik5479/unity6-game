@@ -29,10 +29,12 @@ using UnityEngine;
 /// Fix: arrival is now checked against walkGoal — the ACTUAL reachable
 /// destination (last path point, or the raw target for direct steer) — plus
 /// a watchdog that abandons a trip that makes no progress, so no NPC can
-/// freeze forever on an unreachable waypoint again. Waypoint data itself
-/// still wants the VillageBuilder patch (see report): (3,8)->(2,8),
-/// (-4,9)->(-3,9), Pujari (3.5,-10)->(3.5,-8.5), and Villager_Man's whole
-/// spawn is INSIDE House_2 and must move.
+/// freeze forever on an unreachable waypoint again.
+/// PHASE 2 (2026-12-04): the waypoint DATA patches this comment used to
+/// ask for are APPLIED in VillageBuilder — Villager_Man's spawn moved
+/// from (6.5, 10.5) (inside House_2) to (1.5, 10.5) on 2026-11-09,
+/// Meera's waypoints are (2, 8) and (-3, 9), Pujari's is (3.5, -8.5).
+/// The walkGoal + watchdog fixes above stay as the safety net.
 /// </summary>
 public class NpcRoutine : MonoBehaviour
 {
@@ -80,14 +82,16 @@ public class NpcRoutine : MonoBehaviour
         // the 0.4 m walk radius the pathfinder uses for me.
         VillageColliders.RegisterDynamic(transform, 0.45f);
         // PHONE-VIDEO FIX: loud spawn check. An NPC whose spawn sits inside
-        // a registered blocker (Villager_Man: home (6.5, 10.5) is inside
-        // House_2's footprint x[3.22, 14.78] z[2.23, 13.77]) can never take
-        // a step — no routine fix can move it out. This names it in the
-        // CI log instead of leaving a silently frozen NPC in the game.
+        // a registered blocker can never take a step — no routine fix can
+        // move it out. This names it in the CI log instead of leaving a
+        // silently frozen NPC in the game.
         // WARNING, not Error: Mukhiya is intentionally static at his
         // haveli (unrigged elder, never meant to move) and his spawn sits
         // inside the haveli collider — an Error here fails EVERY PlayMode
         // test that builds the village (6/8 failed on this one line).
+        // (Villager_Man used to trip this — his old home (6.5, 10.5) was
+        // inside House_2 — but his spawn moved to (1.5, 10.5) on
+        // 2026-11-09; only Mukhiya trips it now, by design.)
         if (!VillageColliders.CanMoveTo(transform.position, 0.4f))
         {
             Debug.LogWarning("[NpcRoutine] " + gameObject.name + " spawned INSIDE a collider at "

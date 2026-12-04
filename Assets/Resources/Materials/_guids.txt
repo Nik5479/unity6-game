@@ -1,5 +1,4 @@
 field_grass = 3ec58316ca3d6d79f4849d7e538c8e7c
-ground_mud = bbf4eaaa4d0ecaf400e1e52a67aa9e83
 mat:FieldGrass = f93efd88d12c8fedf14f50fa733fcdff
 mat:GroundMud = 9eafc31429db49076d6303bde76be3e1
 mat:RoofTiles = 1b5c11c9f019f68cb364d70f09bc791a

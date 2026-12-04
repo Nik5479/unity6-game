@@ -415,12 +415,17 @@ public class CameraFollow : MonoBehaviour
     }
 
     /// <summary>
-    /// Reset to the known-good starter camera view and stop following.
-    /// Used by VillageBuilder when the camera-frustum check fails, so the
-    /// player always gets a view of the village instead of an empty frame.
+    /// Reset to the known-good starter camera view. Used by
+    /// VillageBuilder when the camera-frustum check fails, so the player
+    /// always gets a view of the village instead of an empty frame.
     /// Same over-the-shoulder framing as the follow camera (via
     /// ComputeFraming) — a reset must never bring back the top-down
     /// look the user complained about.
+    /// PHASE 2 (2026-12-04, Nov 8 audit M6): the old version also set
+    /// enabled = false, so a failed check left the player walking out
+    /// of a frozen frame with no recovery. The reset now only re-poses
+    /// the camera and KEEPS the follow running, so it re-frames on the
+    /// player as soon as he moves.
     /// </summary>
     public void ResetToStarterView()
     {
@@ -437,7 +442,6 @@ public class CameraFollow : MonoBehaviour
             transform.position = new Vector3(0f, 1.95f, -3.4f);
             transform.rotation = Quaternion.Euler(10f, 0f, 0f);
         }
-        enabled = false;
     }
 
     private bool IsTouchOnUI(int fingerId)
