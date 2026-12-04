@@ -211,7 +211,7 @@ public static class VillageColliders
 ///    back / raised / widened (CameraFollow distance 9, height 4.6,
 ///    pitch 18 + 70-degree FOV set in SetupSystems) and VerifyCameraView
 ///    now requires the same >= 3 houses the test requires. New real
-///    models: school, temple (real hindu_temple .glb + pujari), chickens, dock, basket,
+///    models: school, temple (real hindu_temple .glb + pujari), chickens, basket,
 ///    wooden stand, sandstone ground, soil + forest floor (.gltf), grave
 ///    stones, small grave (FBX), fallen pine (FBX), diya + chowk lanterns
 ///    (.gltf), neem substitute (PlantCatalog chinaberry, 2 instances),
@@ -219,7 +219,8 @@ public static class VillageColliders
 ///    (Meshy free tier), and a second rigged indian_man (sunglasses)
 ///    as a villager
 ///    NPC. Poly Haven CC0 1K textures are used for brick, thatch, mud
-///    and cobble materials.
+///    and cobble materials. (The dock/pier is REMOVED in Phase 4 —
+///    no river in the scene; see the removal note at its old site.)
 /// Materials are real .mat assets (Assets/Resources/Materials/) loaded by
 /// name, so the Standard shader is referenced by assets and included in
 /// the build — runtime Shader.Find is only a fallback. Each build step is
@@ -1727,7 +1728,12 @@ public class VillageBuilder : MonoBehaviour
     // Glow quad using the Standard shader in transparent mode (the
     // Unlit/Transparent shader is not guaranteed in the build either).
     // Cosmetic only: on any failure the glow is skipped, never fatal.
-    private GameObject MakeGlowQuad(string name, Vector3 pos, float size, Color color)
+    // doubleSided: render both faces (the MoonGlow halo must read from
+    // the south too — its quad winding culls it from that side).
+    // fogImmune: disable the real URP fog keywords on the quad's
+    // material (see BuildMoon — the old "_Fog" tweak was a no-op).
+    private GameObject MakeGlowQuad(string name, Vector3 pos, float size, Color color,
+        bool doubleSided = false, bool fogImmune = false)
     {
         try
         {
@@ -1760,6 +1766,13 @@ public class VillageBuilder : MonoBehaviour
             m.DisableKeyword("_ALPHATEST_ON");
             m.EnableKeyword("_ALPHABLEND_ON");
             m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            if (doubleSided) m.SetFloat("_Cull", 0f);
+            if (fogImmune)
+            {
+                m.DisableKeyword("FOG_LINEAR");
+                m.DisableKeyword("FOG_EXP");
+                m.DisableKeyword("FOG_EXP2");
+            }
             m.renderQueue = 3000;
             r.material = m;
             return go;
@@ -3327,11 +3340,11 @@ public class VillageBuilder : MonoBehaviour
         // files this pass (their canopies were decimated 87-94%).
         GameObject mango = null, banyan = null; // ROUND 5b: palm var dropped (hero + ring palms removed).
         yield return LoadRealTree("mango_tree_3_sl11.glb", "Tree_Mango",
-            new Vector3(-18f, 0f, -5f), 9f, GltfModelLoader.ColliderMode.Trunk, g => mango = g);
+            new Vector3(-18f, 0f, -5f), 9f, GltfModelLoader.ColliderMode.Trunk, g => mango = g, 0.2f);
         // Replacement 2026-11-07: Chinese Banyan, 111k tris with real
         // aerial roots (the old 3.2k-tri banyan + its 35 m base disc are gone).
         yield return LoadRealTree("chinese_banyan_ficus_microcarpa_9_tpa1.glb", "Tree_Banyan",
-            new Vector3(19f, 0f, 5f), 13f, GltfModelLoader.ColliderMode.Trunk, g => banyan = g);
+            new Vector3(19f, 0f, 5f), 13f, GltfModelLoader.ColliderMode.Trunk, g => banyan = g, 0.2f);
         // ROUND 5 (final chance): the hero palm is REMOVED, not replaced.
         // Its trunk is stacked flat yellow plates IN the model geometry
         // (verified in the .glb: a single trunk mesh of ringed plates) —
@@ -3453,7 +3466,8 @@ public class VillageBuilder : MonoBehaviour
 
     private System.Collections.IEnumerator LoadRealTree(
         string file, string goName, Vector3 pos, float height,
-        GltfModelLoader.ColliderMode colMode, System.Action<GameObject> onDone)
+        GltfModelLoader.ColliderMode colMode, System.Action<GameObject> onDone,
+        float lod1TransitionHeight = 0f)
     {
         GameObject t = null;
         yield return GltfModelLoader.LoadModel(
@@ -3471,25 +3485,106 @@ public class VillageBuilder : MonoBehaviour
         // banyan carried a 35 m base disc "pDisc1" that had to be hidden.
         // The replacement Chinese Banyan has real aerial roots and no
         // base disc, so there is nothing to hide.)
+        if (lod1TransitionHeight > 0f)
+            yield return AttachLod(t, file, height, GltfModelLoader.NormalizeMode.ByHeight, lod1TransitionHeight);
         if (onDone != null) onDone(t);
+    }
+
+    // PHASE 4 (2026-12-04): LOD wiring. Loads a decimated variant
+    // "<basename>_lod1.glb" from the same Models folder IF the file
+    // exists, and attaches a 2-level LODGroup (LOD0 = full model,
+    // LOD1 = decimated). There is deliberately NO cull level: Round 4
+    // proved a single-LOD culling setup makes ring trees wink in/out.
+    // SCOPE (asset worker, 2026-12-04): _lod1 variants exist only for
+    // mango_tree_3_sl11, chinese_banyan_ficus_microcarpa_9_tpa1,
+    // realistic_palm_tree_free_8_k8rm, realistic_hd_chinaberry_tree_1330_83_1wiy,
+    // hindu_temple_88_62er and meshy_haveli_86_hvl. The *_far files get
+    // NO _lod1 (already low-poly) and are NOT wired here — the jungle
+    // ring clones stay LOD-free, exactly as Round 4 left them. The palm
+    // has no live call site (hero palm removed, Round 5), so its _lod1
+    // has nothing to attach to until the palm is restored.
+    // The LOD1 load is a QUIET probe (GltfModelLoader quiet flag): a
+    // missing file is the normal case today (no _lod1 files exist at
+    // HEAD) and must not log, warn, or change behaviour — absent file
+    // means no LODGroup, no error, no log spam. Colliders register
+    // from LOD0 only: the loader registers them during the LOD0 load,
+    // before this runs, and the LOD1 load uses ColliderMode.None. The
+    // LOD1 content nests under the holder (holder/LOD1), so no new root
+    // name appears and CameraFollow's hardcoded occluder list keeps
+    // working (its bounds encapsulation just also covers the LOD1
+    // child, same footprint). NOTE — PopInTest asserts ZERO LODGroups
+    // under the village root: dormant today (no _lod1 files), but the
+    // moment a _lod1 file lands, that test MUST be updated to allow
+    // 2-level non-culling groups, or this wiring must come out. See
+    // NOTES.md. Edge case: if a far variant ever fails to load, the
+    // hero tree becomes the ring source and its clones inherit the
+    // hero's LODGroup (Unity remaps the renderer lists on Instantiate)
+    // — same 2-level, no-cull setup, so no wink.
+    private System.Collections.IEnumerator AttachLod(
+        GameObject holder, string file, float size,
+        GltfModelLoader.NormalizeMode normMode, float lod1TransitionHeight)
+    {
+        if (holder == null || lod1TransitionHeight <= 0f) yield break;
+        if (holder.GetComponent<LODGroup>() != null) yield break; // already wired (cache-clone path)
+        string lod1File = file.EndsWith(".glb")
+            ? file.Substring(0, file.Length - 4) + "_lod1.glb"
+            : file + "_lod1.glb";
+        GameObject tmp = null;
+        yield return GltfModelLoader.LoadModel(
+            lod1File, holder.transform.parent, holder.name + "_Lod1Tmp",
+            holder.transform.position, holder.transform.rotation.eulerAngles.y,
+            size, normMode, GltfModelLoader.ColliderMode.None, g => tmp = g,
+            respectDeadline: true, quiet: true);
+        if (tmp == null) yield break; // no _lod1 file — identical to today, silently
+        // Reparent the decimated content under the holder. Both holders
+        // were normalised to the same target size at the same position
+        // with the same yaw, so worldPositionStays=false keeps the
+        // content exactly where the loader put it.
+        GameObject lod1 = new GameObject("LOD1");
+        lod1.transform.SetParent(holder.transform, false);
+        while (tmp.transform.childCount > 0)
+            tmp.transform.GetChild(0).SetParent(lod1.transform, false);
+        Object.Destroy(tmp);
+        Renderer[] lod1Renderers = lod1.GetComponentsInChildren<Renderer>();
+        if (lod1Renderers.Length == 0)
+        {
+            Object.Destroy(lod1);
+            yield break;
+        }
+        System.Collections.Generic.List<Renderer> lod0List =
+            new System.Collections.Generic.List<Renderer>();
+        foreach (Renderer r in holder.GetComponentsInChildren<Renderer>())
+            if (!r.transform.IsChildOf(lod1.transform)) lod0List.Add(r);
+        if (lod0List.Count == 0)
+        {
+            Object.Destroy(lod1);
+            yield break;
+        }
+        LODGroup lg = holder.AddComponent<LODGroup>();
+        lg.SetLODs(new LOD[]
+        {
+            new LOD(lod1TransitionHeight, lod0List.ToArray()),
+            new LOD(0f, lod1Renderers),
+        });
+        Debug.Log("[Village] LOD attached: " + holder.name + " (LOD1: " + lod1File + ", transition " + lod1TransitionHeight.ToString("F2") + ")");
     }
 
     // Clone one of the loaded real trees onto the jungle-edge ring.
     // Clones share the source's meshes/materials (no extra texture
     // memory). Deterministic yaw + scale jitter so clones are not clones.
     // Phase 2 collision fix (audit O2/O3/O4): a ring tree used to grow
-    // THROUGH the gate arch at (0, 21), two flanked the Angkor temple
-    // at (21, 12), and one stood on the dock at (-7, 19). Clones whose
-    // trunk would land inside a landmark's clearance are skipped — a
-    // missing ring tree reads as a gap in the jungle, a tree through a
-    // gateway reads as a bug.
+    // THROUGH the gate arch at (0, 21) and two flanked the Angkor temple
+    // at (21, 12). Clones whose trunk would land inside a landmark's
+    // clearance are skipped — a missing ring tree reads as a gap in the
+    // jungle, a tree through a gateway reads as a bug. (The third
+    // keep-out, the dock at (-7, 19), is gone with the dock — Phase 4.)
     private void CloneRingTree(GameObject[] sources, int index, Vector3 pos)
     {
         Vector3[] keepOut = new Vector3[]
         {
-            new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f), new Vector3(-7f, 0f, 19f),
+            new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f),
         };
-        float[] keepOutR = new float[] { 3.5f, 4.5f, 4f };
+        float[] keepOutR = new float[] { 3.5f, 4.5f };
         for (int k = 0; k < keepOut.Length; k++)
         {
             float dx = pos.x - keepOut[k].x, dz = pos.z - keepOut[k].z;
@@ -3707,7 +3802,7 @@ public class VillageBuilder : MonoBehaviour
     private System.Collections.IEnumerator LoadProp(
         string file, string goName, Vector3 pos, float yaw, float size,
         GltfModelLoader.NormalizeMode normMode, GltfModelLoader.ColliderMode colMode,
-        System.Action<GameObject> onLoaded = null)
+        System.Action<GameObject> onLoaded = null, float lod1TransitionHeight = 0f)
     {
         GameObject p = null;
         yield return LoadModelCached(
@@ -3716,6 +3811,10 @@ public class VillageBuilder : MonoBehaviour
         if (p == null)
         {
             Debug.LogWarning("[Village] Prop skipped (load failed): " + file);
+        }
+        else if (lod1TransitionHeight > 0f)
+        {
+            yield return AttachLod(p, file, size, normMode, lod1TransitionHeight);
         }
     }
 
@@ -4150,7 +4249,9 @@ public class VillageBuilder : MonoBehaviour
     // for its orange pot) — the mild 0.78/0.74/0.68 of
     // MuteOrangePlaster did NOT dent the red (R1b lesson). The pot's
     // material is unique to this .glb, so mutating sharedMaterials is
-    // safe here (unlike the Dock fence, below).
+    // safe here (unlike the old Dock fence fix, removed with the dock
+    // in Phase 4 — its material was shared with the stairs and stilt
+    // bases, so it had to be cloned per renderer).
     private static void MuteMatka(GameObject holder)
     {
         if (holder == null) return;
@@ -4258,46 +4359,9 @@ public class VillageBuilder : MonoBehaviour
         Debug.Log("[Village] Bullock cart wood PBR applied to " + seen.Count + " materials");
     }
 
-    // ROUND 4 (ground): the Dock's fence (FenceH/FenceV meshes) renders
-    // with bright-blue triangular patches on the phone (frames
-    // 10s/12s/15s). Both fence meshes share material VoodoHut_Stairs,
-    // whose authored texture atlas has a blue-painted region where the
-    // fence UVs land — a _BaseColor tint cannot fix a saturated texture
-    // (it only darkens the blue), the _BaseMap must be replaced. The
-    // material is ALSO used by the Dock's stairs and stilt bases, so it
-    // is CLONED per fence renderer (mutating sharedMaterials would
-    // re-texture the stairs too). Matched by renderer name, since the
-    // material name is shared.
-    private static void FixDockFence(GameObject holder)
-    {
-        if (holder == null) return;
-        Texture2D albedo = Tex("bark_brown_02_diff_1k");
-        Texture2D normal = Tex("brown_mud_dry_nor_gl_1k");
-        Texture2D metalSmooth = Tex("brown_mud_dry_metal_smooth_1k");
-        int fixedCount = 0;
-        foreach (Renderer r in holder.GetComponentsInChildren<Renderer>())
-        {
-            if (!r.gameObject.name.Contains("Fence")) continue;
-            Material[] shared = r.sharedMaterials;
-            Material[] cloned = new Material[shared.Length];
-            for (int i = 0; i < shared.Length; i++)
-            {
-                Material m = shared[i];
-                if (m == null) { cloned[i] = null; continue; }
-                Material c = new Material(m);
-                ToUrpLit(c);
-                if (albedo != null) c.SetTexture("_BaseMap", albedo);
-                c.SetColor("_BaseColor", Color.white);
-                if (normal != null) c.SetTexture("_BumpMap", normal);
-                c.SetFloat("_BumpScale", 0.6f);
-                if (metalSmooth != null) c.SetTexture("_MetallicGlossMap", metalSmooth);
-                cloned[i] = c;
-            }
-            r.materials = cloned;
-            fixedCount++;
-        }
-        Debug.Log("[Village] Dock fence re-textured (wood PBR, cloned materials) on " + fixedCount + " renderer(s)");
-    }
+    // PHASE 4 (2026-12-04): FixDockFence deleted with the dock itself
+    // (see the removal note at the old Dock placement below). The
+    // blue-patch fence re-texture it performed goes with the model.
 
     // Tractor: 12 flat-colour materials, zero textures. PBR per material
     // name — original flat colours are KEPT (they are the right colours),
@@ -4683,7 +4747,7 @@ public class VillageBuilder : MonoBehaviour
         yield return LoadProp("hindu_temple_88_62er.glb", "Temple",
             new Vector3(2f, 0f, -17f), 0f, 10f,
             GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.None,
-            g => FixTempleGroundingAndWalkables(g));
+            g => FixTempleGroundingAndWalkables(g), 0.1f);
         // School landmark (south-west, clear of House_3 and the jungle ring).
         // Phase 1: a pakka school is 5 m tall (the old ByWidth 7 made it
         // 2.6 m — shorter than two Nileshes stacked).
@@ -4696,7 +4760,7 @@ public class VillageBuilder : MonoBehaviour
         // Phase 1: a 2-storey haveli is 8 m tall (was ByWidth 8 -> 9.1 m).
         yield return LoadProp("meshy_haveli_86_hvl.glb", "Haveli",
             new Vector3(16f, 0f, -3.5f), -90f, 8f,
-            GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.FullBounds);
+            GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.FullBounds, null, 0.1f);
         // Shivling (cheap-wins 2026-11-07): the OLD 58 MB file was
         // defective (5 of 15 embedded textures zeroed) and is gone for
         // good — this is the NEW clean Mahadev (5.9 MB, 213k tris,
@@ -4876,15 +4940,17 @@ public class VillageBuilder : MonoBehaviour
         yield return LoadProp("abandoned_hospital_building_20_2516.glb", "Clinic",
             new Vector3(-13.5f, 0f, -2f), 90f, 6f,
             GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.FullBounds);
-        // Wooden dock/pier at the north village edge (no river mesh yet —
-        // it reads as the pier at the water's edge; river comes later).
-        // PHONE-VIDEO FIX 2026-11-09: was ColliderMode.None — the player
-        // walked straight through/under it and the camera entered the
-        // slats (~21-24s in the phone video). Now a movement blocker.
-        yield return LoadProp("dock_pier_78_n66e.glb", "Dock",
-            new Vector3(-7f, 0f, 19f), 0f, 6f,
-            GltfModelLoader.NormalizeMode.ByWidth, GltfModelLoader.ColliderMode.FullBounds,
-            FixDockFence);
+        // PHASE 4 (2026-12-04): the wooden dock/pier is REMOVED. It was
+        // placed as "the pier at the water's edge; river comes later" —
+        // the river never came, and the audit says replace or remove
+        // (no river in the scene). No Phase 3 screenshot frames it as a
+        // coherent feature (it sits just outside the aerial frame and
+        // only its plank edge shows in main-scene-angle2), it had no
+        // gameplay role, and no test references it. FixDockFence is
+        // deleted with it; the ring-tree keep-out at (-7, 19) is dropped
+        // (a ring tree may now grow there — it is jungle edge). The GLB
+        // blob Assets/StreamingAssets/Models/dock_pier_78_n66e.glb (+ its
+        // .meta, if any) must be deleted from the repo at push time.
         // Lanterns: brass diya inside Nilesh's house, chowk lantern by the lamp.
         // Phase 1: the player's hut shrank to 4 m tall (z span 4.93-7.07),
         // so the house diya moved from z=4.5 to z=5.5 to stay inside it.
@@ -4909,7 +4975,7 @@ public class VillageBuilder : MonoBehaviour
         // tall like a real neem.
         yield return LoadProp("realistic_hd_chinaberry_tree_1330_83_1wiy.glb", "Tree_Neem1",
             new Vector3(8f, 0f, -4f), 0f, 8f,
-            GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.Trunk);
+            GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.Trunk, null, 0.2f);
         // FBX props (native Unity import, under Assets/Resources/):
         // fallen pine at the north-west jungle edge, small grave in the shamshan.
         RunStep("FallenPine", delegate
@@ -5032,12 +5098,36 @@ public class VillageBuilder : MonoBehaviour
         // dark blue sky. The old 8 m disc at 57 m read small and dim.
         // Now 11 m at ~52 m (about 12 degrees across, like the
         // reference) with a wider halo. This is a position/size change,
-        // not another material tweak: the disc already has fog disabled
-        // (_Fog 0) and DayNightCycle drives its brightness.
+        // not another material tweak: DayNightCycle drives its brightness.
+        // (The "_Fog 0" fog-disable claim that used to sit here was a
+        // no-op — see the Phase 4 note below.)
+        // Phase 4 (2026-12-04): moved closer (was (-24,28,-36), 52 m out,
+        // scale 11) and shrunk to match, so the disc keeps its ~12-degree
+        // angular size while the night Exp2 fog (density 0.018) bites far
+        // less: fog factor 58% -> ~32%. The old "_Fog 0" + DisableKeyword
+        // ("_FOG") lines were no-ops — URP Lit has no "_Fog" property and
+        // URP fog keywords are FOG_LINEAR / FOG_EXP / FOG_EXP2, not
+        // "_FOG" — so they are replaced by the real keyword disables
+        // below (belt-and-braces; the distance move is the mechanism CI
+        // can verify). Phase 3 night2 proves the disc itself already
+        // renders bright white (emission 2.5 beats the fog mix); what was
+        // actually missing was the halo — the glow quad's front face is
+        // -Z, so it is backface-culled from the south, where the night
+        // cameras sit. The moon glow is now double-sided + fog-immune.
+        // JUDGEMENT CALL: an old note says flipping the quad's winding
+        // made the halo visible but "turned the moon disc DARK". The
+        // arithmetic disagrees (white radial glow at 0.55 alpha over a
+        // white disc can only grey it slightly), but if CI night2 shows
+        // a dark disc again, revert the doubleSided flag on the MoonGlow
+        // call below — one argument, no other change.
+        // NOTE: the disc is still a plain pale sphere (the crater
+        // texture attempt was abandoned 2026-11-08); this fix is about
+        // fog + halo, not surface detail.
         moonMaterial = MakeEmissive("Moon", new Color(0.85f, 0.88f, 0.95f), new Color(0.25f, 0.25f, 0.3f));
-        moonMaterial.SetFloat("_Fog", 0f);
-        moonMaterial.DisableKeyword("_FOG");
-        GameObject moon = Sphere("Moon", new Vector3(-24f, 28f, -36f), new Vector3(11f, 11f, 11f), moonMaterial, villageRoot);
+        moonMaterial.DisableKeyword("FOG_LINEAR");
+        moonMaterial.DisableKeyword("FOG_EXP");
+        moonMaterial.DisableKeyword("FOG_EXP2");
+        GameObject moon = Sphere("Moon", new Vector3(-16f, 19f, -24f), new Vector3(7.3f, 7.3f, 7.3f), moonMaterial, villageRoot);
         Destroy(moon.GetComponent<Collider>());
         // OVERNIGHT R1: the disc starts HIDDEN — DayNightCycle.SetMoon
         // fades it in at night and hides it by day (audit 4.4: pale disc
@@ -5045,7 +5135,7 @@ public class VillageBuilder : MonoBehaviour
         // frames before the cycle's first ApplyDay runs.
         moonGO = moon;
         moon.SetActive(false);
-        moonGlow = MakeGlowQuad("MoonGlow", new Vector3(-24f, 28f, -36f), 34f, new Color(0.7f, 0.75f, 0.95f, 0.55f));
+        moonGlow = MakeGlowQuad("MoonGlow", new Vector3(-16f, 19f, -24f), 23f, new Color(0.7f, 0.75f, 0.95f, 0.55f), true, true);
         // PHASE 3: SetupSystems now runs at the core gate, before this moon
         // exists — hand it to the live cycle now that it is built.
         DayNightCycle cycle = GetComponent<DayNightCycle>();

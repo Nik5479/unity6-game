@@ -158,6 +158,62 @@ public static class GltfModelLoader
         }
         return s_UrpLitShader;
     }
+
+    // Phase 4 (2026-12-04): Mahadev + Nandi + Bhumija are
+    // KHR_materials_unlit (verified in the .glb JSON: one unlit material
+    // each, base-colour KTX2 texture, no vertex colours, no skins, no
+    // animations). The generic unlit path swaps them to URP Unlit, which
+    // renders flat-bright at night against a dark temple — a statue must
+    // be LIT, not self-lit. These three files convert to URP Lit instead
+    // (base map + colour preserved, metallic 0, smoothness 0.6,
+    // double-sided — all three sources declare doubleSided). Every other
+    // unlit model keeps the URP Unlit swap.
+    private static readonly System.Collections.Generic.HashSet<string> s_LitStatues =
+        new System.Collections.Generic.HashSet<string>
+        {
+            "mahadev_001__1__2_t4b6.glb",
+            "granite_figure_of_a_nandi_bull_3_3z0y.glb",
+            "Bhumija.glb",
+        };
+
+    // Converts one glTF-unlit material to URP Lit (statues only — see
+    // s_LitStatues). Mirrors the transparent/opaque branching of the
+    // URP Unlit swap below so a transparent statue material would keep
+    // its setup; all three statues are opaque today (alphaMode absent).
+    private static void ConvertUnlitToLit(Material m)
+    {
+        Shader lit = GetUrpLitShader();
+        if (lit == null) return;
+        Texture baseTex = m.HasProperty("baseColorTexture")
+            ? m.GetTexture("baseColorTexture") : null;
+        Color baseCol = m.HasProperty("baseColorFactor")
+            ? m.GetColor("baseColorFactor") : Color.white;
+        bool transparent = m.renderQueue >= 3000;
+        m.shader = lit;
+        if (baseTex != null) m.SetTexture("_BaseMap", baseTex);
+        m.SetColor("_BaseColor", baseCol);
+        m.SetFloat("_Metallic", 0f);
+        m.SetFloat("_Smoothness", 0.6f);
+        m.SetFloat("_Cull", 0f); // double-sided (all three sources declare doubleSided)
+        m.SetOverrideTag("RenderType", transparent ? "Transparent" : "Opaque");
+        if (transparent)
+        {
+            m.SetFloat("_Surface", 1f);
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetFloat("_AlphaClip", 0f);
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.DisableKeyword("_ALPHATEST_ON");
+        }
+        else
+        {
+            m.SetFloat("_Surface", 0f);
+            m.SetFloat("_ZWrite", 1f);
+            m.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.DisableKeyword("_ALPHATEST_ON");
+        }
+    }
     // Phase 2: leaf/flower/fruit material names (lowercased match).
     private static bool IsLeafMaterialName(string name)
     {
@@ -204,10 +260,15 @@ public static class GltfModelLoader
     // after the startup build deadline — used by the HellDemon night load
     // (Phase 3), which happens during gameplay, after the build is done.
     // The 30 s per-load timeout still bounds a deadline-ignoring load.
+    // quiet (default false): suppresses this call's failure warnings.
+    // Only the Phase 4 LOD probe uses it: a missing "<basename>_lod1.glb"
+    // is the normal case (no _lod1 files exist yet), not an error, and
+    // must not spam the log. A quiet probe still calls onDone(null) on
+    // failure, exactly like a normal failed load.
     public static IEnumerator LoadModel(
         string fileName, Transform parent, string goName, Vector3 pos, float yaw,
         float targetSize, NormalizeMode normMode, ColliderMode colMode,
-        System.Action<GameObject> onDone, bool respectDeadline = true)
+        System.Action<GameObject> onDone, bool respectDeadline = true, bool quiet = false)
     {
         GameObject holder = new GameObject(goName);
         holder.transform.SetParent(parent, false);
@@ -219,7 +280,7 @@ public static class GltfModelLoader
         if (respectDeadline && Time.realtimeSinceStartup > BuildDeadline)
         {
             DeadlineReached = true;
-            Debug.LogWarning("[Gltf] Skipped (build deadline reached): " + fileName);
+            if (!quiet) Debug.LogWarning("[Gltf] Skipped (build deadline reached): " + fileName);
             Object.Destroy(holder);
             if (onDone != null) onDone(null);
             yield break;
@@ -253,7 +314,7 @@ public static class GltfModelLoader
         }
         catch (System.Exception e)
         {
-            Debug.LogWarning("[Gltf] Load start failed: " + fileName + " — " + e.Message);
+            if (!quiet) Debug.LogWarning("[Gltf] Load start failed: " + fileName + " — " + e.Message);
             Cleanup(gltf, holder);
             if (onDone != null) onDone(null);
             yield break;
@@ -271,14 +332,14 @@ public static class GltfModelLoader
             if (respectDeadline && Time.realtimeSinceStartup > BuildDeadline)
             {
                 DeadlineReached = true;
-                Debug.LogWarning("[Gltf] Load abandoned at build deadline: " + fileName + " — skipping");
+                if (!quiet) Debug.LogWarning("[Gltf] Load abandoned at build deadline: " + fileName + " — skipping");
                 Abandon(gltf, loadTask, holder);
                 if (onDone != null) onDone(null);
                 yield break;
             }
             if (Time.realtimeSinceStartup - loadStart > kLoadTimeoutSeconds)
             {
-                Debug.LogWarning("[Gltf] Load TIMEOUT after " + kLoadTimeoutSeconds + "s: " + fileName + " — skipping");
+                if (!quiet) Debug.LogWarning("[Gltf] Load TIMEOUT after " + kLoadTimeoutSeconds + "s: " + fileName + " — skipping");
                 Abandon(gltf, loadTask, holder);
                 if (onDone != null) onDone(null);
                 yield break;
@@ -289,7 +350,7 @@ public static class GltfModelLoader
         {
             string why = (loadTask.Exception != null)
                 ? loadTask.Exception.GetBaseException().Message : "Load returned false";
-            Debug.LogWarning("[Gltf] Load failed: " + fileName + " — " + why);
+            if (!quiet) Debug.LogWarning("[Gltf] Load failed: " + fileName + " — " + why);
             Cleanup(gltf, holder);
             if (onDone != null) onDone(null);
             yield break;
@@ -302,7 +363,7 @@ public static class GltfModelLoader
         }
         catch (System.Exception e)
         {
-            Debug.LogWarning("[Gltf] Instantiate start failed: " + fileName + " — " + e.Message);
+            if (!quiet) Debug.LogWarning("[Gltf] Instantiate start failed: " + fileName + " — " + e.Message);
             Cleanup(gltf, holder);
             if (onDone != null) onDone(null);
             yield break;
@@ -315,14 +376,14 @@ public static class GltfModelLoader
             if (respectDeadline && Time.realtimeSinceStartup > BuildDeadline)
             {
                 DeadlineReached = true;
-                Debug.LogWarning("[Gltf] Instantiate abandoned at build deadline: " + fileName + " — skipping");
+                if (!quiet) Debug.LogWarning("[Gltf] Instantiate abandoned at build deadline: " + fileName + " — skipping");
                 Abandon(gltf, instTask, holder);
                 if (onDone != null) onDone(null);
                 yield break;
             }
             if (Time.realtimeSinceStartup - instStart > kLoadTimeoutSeconds)
             {
-                Debug.LogWarning("[Gltf] Instantiate TIMEOUT after " + kLoadTimeoutSeconds + "s: " + fileName + " — skipping");
+                if (!quiet) Debug.LogWarning("[Gltf] Instantiate TIMEOUT after " + kLoadTimeoutSeconds + "s: " + fileName + " — skipping");
                 Abandon(gltf, instTask, holder);
                 if (onDone != null) onDone(null);
                 yield break;
@@ -331,7 +392,7 @@ public static class GltfModelLoader
         }
         if (instTask.IsFaulted || instTask.IsCanceled || !instTask.Result)
         {
-            Debug.LogWarning("[Gltf] Instantiate failed: " + fileName);
+            if (!quiet) Debug.LogWarning("[Gltf] Instantiate failed: " + fileName);
             Cleanup(gltf, holder);
             if (onDone != null) onDone(null);
             yield break;
@@ -343,7 +404,7 @@ public static class GltfModelLoader
         }
         catch (System.Exception e)
         {
-            Debug.LogWarning("[Gltf] Normalize failed (keeping original size): "
+            if (!quiet) Debug.LogWarning("[Gltf] Normalize failed (keeping original size): "
                 + fileName + " — " + e.Message);
         }
 
@@ -391,35 +452,43 @@ public static class GltfModelLoader
                     }
                     if (m.shader != null && m.shader.name == "Shader Graphs/glTF-unlit")
                     {
-                        Shader unlit = GetUrpUnlitShader();
-                        if (unlit != null)
+                        // Phase 4: Mahadev + Nandi + Bhumija go Lit, not Unlit (see s_LitStatues).
+                        if (s_LitStatues.Contains(fileName))
                         {
-                            Texture baseTex = m.HasProperty("baseColorTexture")
-                                ? m.GetTexture("baseColorTexture") : null;
-                            Color baseCol = m.HasProperty("baseColorFactor")
-                                ? m.GetColor("baseColorFactor") : Color.white;
-                            bool transparent = m.renderQueue >= 3000;
-                            m.shader = unlit;
-                            if (baseTex != null) m.SetTexture("_BaseMap", baseTex);
-                            m.SetColor("_BaseColor", baseCol);
-                            m.SetFloat("_Cull", 0f); // double-sided (palm leaves are single-sided quads)
-                            m.SetOverrideTag("RenderType", transparent ? "Transparent" : "Opaque");
-                            if (transparent)
+                            ConvertUnlitToLit(m);
+                        }
+                        else
+                        {
+                            Shader unlit = GetUrpUnlitShader();
+                            if (unlit != null)
                             {
-                                m.SetFloat("_Surface", 1f);
-                                m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                                m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                                m.SetFloat("_ZWrite", 0f);
-                                m.SetFloat("_AlphaClip", 0f);
-                                m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                                m.DisableKeyword("_ALPHATEST_ON");
-                            }
-                            else
-                            {
-                                m.SetFloat("_Surface", 0f);
-                                m.SetFloat("_ZWrite", 1f);
-                                m.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                                m.DisableKeyword("_ALPHATEST_ON");
+                                Texture baseTex = m.HasProperty("baseColorTexture")
+                                    ? m.GetTexture("baseColorTexture") : null;
+                                Color baseCol = m.HasProperty("baseColorFactor")
+                                    ? m.GetColor("baseColorFactor") : Color.white;
+                                bool transparent = m.renderQueue >= 3000;
+                                m.shader = unlit;
+                                if (baseTex != null) m.SetTexture("_BaseMap", baseTex);
+                                m.SetColor("_BaseColor", baseCol);
+                                m.SetFloat("_Cull", 0f); // double-sided (palm leaves are single-sided quads)
+                                m.SetOverrideTag("RenderType", transparent ? "Transparent" : "Opaque");
+                                if (transparent)
+                                {
+                                    m.SetFloat("_Surface", 1f);
+                                    m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                                    m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                                    m.SetFloat("_ZWrite", 0f);
+                                    m.SetFloat("_AlphaClip", 0f);
+                                    m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                                    m.DisableKeyword("_ALPHATEST_ON");
+                                }
+                                else
+                                {
+                                    m.SetFloat("_Surface", 0f);
+                                    m.SetFloat("_ZWrite", 1f);
+                                    m.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                                    m.DisableKeyword("_ALPHATEST_ON");
+                                }
                             }
                         }
                     }
@@ -437,22 +506,43 @@ public static class GltfModelLoader
                         Vector4 spec = m.HasProperty("specularFactor")
                             ? m.GetVector("specularFactor") : new Vector4(1f, 1f, 1f, 1f);
                         float specMax = Mathf.Max(Mathf.Max(spec.x, spec.y), spec.z);
-                        if (specMax < 0.05f)
+                        // Phase 4: "<= 0.05f" (was "< 0.05f") — the banyan's
+                        // seven materials all carry specularFactor exactly
+                        // [0.05, 0.05, 0.05] and missed the fix, rendering
+                        // black. But the banyan has NO diffuse texture:
+                        // its colour lives in COLOR_0 vertex colours, which
+                        // URP Lit cannot read — a blind conversion would
+                        // render it flat white. So the fix branches: with
+                        // a diffuse texture, convert to URP Lit as before
+                        // (thatch hut); without one, keep the Shader Graph
+                        // spec-gloss shader (which reads COLOR_0) and
+                        // raise the specular factor to 1 — the Shader
+                        // Graph path ties visible brightness to the
+                        // specular colour, and trees with specular
+                        // [1,1,1] render fine.
+                        if (specMax <= 0.05f)
                         {
-                            Shader lit = GetUrpLitShader();
-                            if (lit != null)
+                            Texture diffTex = m.mainTexture;
+                            if (diffTex != null)
                             {
-                                Texture diffTex = m.mainTexture;
-                                Color diffCol = m.color;
-                                float gloss = m.HasProperty("glossinessFactor")
-                                    ? m.GetFloat("glossinessFactor") : 1f;
-                                m.shader = lit;
-                                if (diffTex != null) m.SetTexture("_BaseMap", diffTex);
-                                m.SetColor("_BaseColor", diffCol);
-                                m.SetFloat("_Metallic", 0f);
-                                m.SetFloat("_Smoothness", Mathf.Clamp01(gloss));
-                                m.SetColor("_SpecColor", new Color(spec.x, spec.y, spec.z, 1f));
-                                m.SetFloat("_Cull", 0f); // double-sided (the thatch hut is)
+                                Shader lit = GetUrpLitShader();
+                                if (lit != null)
+                                {
+                                    Color diffCol = m.color;
+                                    float gloss = m.HasProperty("glossinessFactor")
+                                        ? m.GetFloat("glossinessFactor") : 1f;
+                                    m.shader = lit;
+                                    m.SetTexture("_BaseMap", diffTex);
+                                    m.SetColor("_BaseColor", diffCol);
+                                    m.SetFloat("_Metallic", 0f);
+                                    m.SetFloat("_Smoothness", Mathf.Clamp01(gloss));
+                                    m.SetColor("_SpecColor", new Color(spec.x, spec.y, spec.z, 1f));
+                                    m.SetFloat("_Cull", 0f); // double-sided (the thatch hut is)
+                                }
+                            }
+                            else
+                            {
+                                m.SetVector("specularFactor", new Vector4(1f, 1f, 1f, 1f));
                             }
                         }
                     }
@@ -461,7 +551,7 @@ public static class GltfModelLoader
         }
         catch (System.Exception e)
         {
-            Debug.LogWarning("[Gltf] Metallic fix failed: " + fileName + " — " + e.Message);
+            if (!quiet) Debug.LogWarning("[Gltf] Metallic fix failed: " + fileName + " — " + e.Message);
         }
 
         holder.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
@@ -474,7 +564,7 @@ public static class GltfModelLoader
             }
             catch (System.Exception e)
             {
-                Debug.LogWarning("[Gltf] Collider failed: " + fileName + " — " + e.Message);
+                if (!quiet) Debug.LogWarning("[Gltf] Collider failed: " + fileName + " — " + e.Message);
             }
         }
 

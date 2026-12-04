@@ -14,8 +14,12 @@ using UnityEngine.TestTools;
 /// build watchdog could call FinishBuild() (opening the loading gate)
 /// while BuildVillageAsync() was still placing objects — a pop-in tail.
 /// The loading gate covers the build phase; this test covers AFTER the
-/// build: zero LODGroups under the village root, a full (not cut-short)
+/// build: no CULLING LODGroup under the village root, a full (not cut-short)
 /// build, and an object count that does not change over 5 s of play.
+/// PHASE 4 (2026-12-04): 2-level NON-CULLING LODGroups are now allowed —
+/// LOD0 = full model, LOD1 = decimated, no cull level. The Round 4 bug was
+/// a single-LOD setup whose only next step was "culled"; a 2-level group
+/// with renderers on every level cannot reproduce the wink.
 /// NOTE: the test assembly cannot reference game classes (CS0246), so
 /// everything game-side is reached by reflection / GameObject.Find.
 /// </summary>
@@ -59,12 +63,29 @@ public class PopInTest
         GameObject village = GameObject.Find("Village");
         Assert.IsNotNull(village, "Village root not found after build");
 
-        // (1) No LODGroup anywhere under the village root — a single-LOD
-        // setup's only next step is "culled", which is the pop-in bug.
+        // (1) No CULLING LODGroup anywhere under the village root — a
+        // single-LOD setup's only next step is "culled", which is the
+        // Round 4 pop-in bug. PHASE 4: 2-level non-culling groups are
+        // allowed (LOD0 full + LOD1 decimated); every level must carry
+        // renderers, otherwise the group can still wink objects out.
         LODGroup[] lods = village.GetComponentsInChildren<LODGroup>(true);
         Debug.Log("[PopInTest] LODGroups under Village: " + lods.Length);
-        Assert.AreEqual(0, lods.Length,
-            "LODGroup(s) still present under the village root — ring trees can be culled mid-play");
+        foreach (LODGroup g in lods)
+        {
+            LOD[] levels = g.GetLODs();
+            Assert.GreaterOrEqual(levels.Length, 2,
+                "LODGroup on " + g.gameObject.name + " has " + levels.Length
+                + " level(s) — a single-LOD group can only cull (Round 4 pop-in)");
+            for (int i = 0; i < levels.Length; i++)
+            {
+                Assert.IsNotNull(levels[i].renderers,
+                    "LODGroup on " + g.gameObject.name + " level " + i + " has no renderers (cull level)");
+                Assert.Greater(levels[i].renderers.Length, 0,
+                    "LODGroup on " + g.gameObject.name + " level " + i + " has no renderers (cull level)");
+            }
+            Debug.Log("[PopInTest] LODGroup OK on " + g.gameObject.name
+                + " (" + levels.Length + " levels, no cull)");
+        }
 
         // (2) The build must be FULL, not cut short by the deadline —
         // a cut-short build is a partial village, not a complete one.
