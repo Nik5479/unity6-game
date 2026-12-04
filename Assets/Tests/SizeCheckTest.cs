@@ -178,58 +178,35 @@ public class SizeCheckTest
             Vector3 camPos = Vector3.zero;
             Vector3 lookTarget = Vector3.zero;
             int usedSide = -1;
-            // PHASE 7 (2026-12-05) - MANGO-ONLY grid search. The mango
-            // is hemmed in on all four sides (House_9 E / School S /
-            // ring crown W / House_8 N) and the generic 4-side search
-            // found nothing clear in Phase 6 - it fell back to the
-            // centre side and shot House_9's roof. The generic search
-            // below is SKIPPED for the mango (usedSide >= 0 makes its
-            // loop and its fallback both no-ops): instead, 8 bearings
-            // from the centre side in 45 deg steps, player 3.5 m from
-            // the trunk, camera 4.0 m behind the player on the same
-            // bearing; first pose passing the SAME PoseClear gates
-            // (updated building list + canopy spheres) wins. If the
-            // 3.5 m round finds nothing, the same 8 bearings at 5.5 m.
-            // If NOTHING passes, FAIL LOUDLY - never fall back to the
-            // centre side (the old fallback produced the House_9-roof
-            // photo). Assumes the ring-1 mango clone at (-21,-6)
-            // (canopy radius 7.02 m, engulfing the hero mango) is
-            // skipped in VillageBuilder by the coordinator - if it is
-            // still there, every bearing's view ray hits its sphere
-            // and this assert fires, which is the correct signal.
+            // PHASE 7 FIXUP (2026-12-05) - the 45 deg grid stepped OVER
+            // the mango's clear windows: run 47434188869 rejected all
+            // 16 poses (8 bearings x 2 standoffs). Geometry from the
+            // live bounds: House_9 (x -11.25..-5.75) kills bearing 0
+            // (camera inside it), House_8 (x -20.36..-16.14, z
+            // -1.79..4.79) clips the bearing-315 view ray, the School
+            // (z -19..-9.3) kills the south bearings, ring-2 crowns
+            // (-28.5,-8) r6.94 and (-30,0) r6.28 kill the west ones.
+            // The clear windows are only ~22 deg wide — the House_9 W
+            // / House_8 S gap at ~337 deg and the House_9 S / School N
+            // gap at ~22 deg — so the grid now samples 16 bearings at
+            // 22.5 deg steps (TryBearingGrid). Same PoseClear gates,
+            // same standoffs, still FAIL LOUDLY (the old centre-side
+            // fallback shot House_9's roof).
             if (lm.slug == "mango")
             {
-                float[] mangoStandoffs = new float[] { 3.5f, 5.5f };
-                for (int ms = 0; ms < mangoStandoffs.Length && usedSide < 0; ms++)
+                Vector3 gpp, gcp, glt;
+                int gb;
+                if (TryBearingGrid(b, h, toCentre, lm.goName, buildings, buildingNames, canopies,
+                    out gpp, out gcp, out glt, out gb))
                 {
-                    for (int mb = 0; mb < 8 && usedSide < 0; mb++)
-                    {
-                        Vector3 dir = Quaternion.Euler(0f, mb * 45f, 0f) * toCentre;
-                        dir.y = 0f;
-                        dir.Normalize();
-                        Vector3 pp = b.center + dir * mangoStandoffs[ms];
-                        pp.y = 0.5f;
-                        Vector3 cp = pp + dir * 4.0f + new Vector3(0f, 1.7f, 0f);
-                        Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
-                        Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
-                        Vector3 lt = (chest + objPoint) * 0.5f;
-                        if (!PoseClear(pp, cp, lt, lm.goName, buildings, buildingNames, canopies))
-                        {
-                            Debug.Log("[SizeCheck] mango bearing " + (mb * 45) + " deg standoff "
-                                + mangoStandoffs[ms].ToString("F1") + " m rejected (see rejection line above)");
-                            continue;
-                        }
-                        playerPos = pp;
-                        camPos = cp;
-                        lookTarget = lt;
-                        usedSide = mb;
-                        Debug.Log("[SizeCheck] Tree_Mango mango pose bearing " + (mb * 45) + " deg standoff "
-                            + mangoStandoffs[ms].ToString("F1") + " m player=" + pp + " cam=" + cp);
-                    }
+                    playerPos = gpp;
+                    camPos = gcp;
+                    lookTarget = glt;
+                    usedSide = gb;
                 }
-                if (usedSide < 0)
+                else
                 {
-                    Assert.Fail("mango: no clear pose from 8 bearings x 2 standoffs - see rejection lines above");
+                    Assert.Fail("mango: no clear pose from 16 bearings x 2 standoffs - see rejection lines above");
                 }
             }
             // PHASE 5 (2026-12-04) — banyan sun-side: the hero banyan's
@@ -293,17 +270,47 @@ public class SizeCheckTest
             }
             if (usedSide < 0)
             {
-                // No clear side found — fall back to the centre side
-                // (the old behaviour) rather than failing the test.
-                Debug.LogWarning("[SizeCheck] " + lm.goName + ": no clear side, using centre side");
-                Vector3 dir = toCentre;
-                playerPos = b.center + dir * clear;
-                playerPos.y = 0.5f;
-                camPos = playerPos + dir * camDist + new Vector3(0f, 1.7f, 0f);
-                Vector3 chest = playerPos + new Vector3(0f, 1.2f, 0f);
-                Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
-                lookTarget = (chest + objPoint) * 0.5f;
-                usedSide = 0;
+                // PHASE 7 FIXUP (2026-12-05): the centre-side fallback
+                // can put the camera inside a wall — run 47434188869
+                // shot House_5 from inside the player-house thatch
+                // (fallback cam (-5.48, 2.20, 5.48)) while the test
+                // PASSED. So: (a) try the 16-bearing grid first — a
+                // clear pose there beats any fallback; (b) else keep
+                // the centre-side fallback ONLY if the camera and the
+                // player are outside every building AABB (same pads as
+                // PoseClear gate 1) — a ray graze is tolerated
+                // (House_2's fallback photo is good despite failing
+                // full PoseClear), but a camera inside a wall can never
+                // produce a usable photo; (c) else FAIL LOUDLY.
+                Vector3 gpp, gcp, glt;
+                int gb;
+                if (TryBearingGrid(b, h, toCentre, lm.goName, buildings, buildingNames, canopies,
+                    out gpp, out gcp, out glt, out gb))
+                {
+                    playerPos = gpp;
+                    camPos = gcp;
+                    lookTarget = glt;
+                    usedSide = gb;
+                    Debug.Log("[SizeCheck] " + lm.goName + ": no clear side, using grid pose bearing " + gb);
+                }
+                else
+                {
+                    Vector3 dir = toCentre;
+                    Vector3 fpp = b.center + dir * clear;
+                    fpp.y = 0.5f;
+                    Vector3 fcp = fpp + dir * camDist + new Vector3(0f, 1.7f, 0f);
+                    if (PoseInsideBuilding(fpp, fcp, buildings))
+                    {
+                        Assert.Fail(lm.goName + ": no clear pose from 16 bearings x 2 standoffs and the centre-side fallback puts the camera/player inside a building - see rejection lines above");
+                    }
+                    Debug.LogWarning("[SizeCheck] " + lm.goName + ": no clear side, using centre side");
+                    playerPos = fpp;
+                    camPos = fcp;
+                    Vector3 chest = playerPos + new Vector3(0f, 1.2f, 0f);
+                    Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
+                    lookTarget = (chest + objPoint) * 0.5f;
+                    usedSide = 0;
+                }
             }
             Debug.Log("[SizeCheck] " + lm.goName + " pose side " + usedSide
                 + " player=" + playerPos + " cam=" + camPos);
@@ -440,6 +447,71 @@ public class SizeCheckTest
             }
         }
         return true;
+    }
+
+    // PHASE 7 FIXUP (2026-12-05) - bearing-grid pose search, shared by
+    // the mango block and the generic fallback. Samples 16 bearings
+    // (22.5 deg steps) from the centre side at standoffs 3.5 m then
+    // 5.5 m; player 3.5/5.5 m from the landmark centre, camera 4.0 m
+    // behind the player on the same bearing, look target the midpoint
+    // of the player chest and the landmark point at 35% height. First
+    // pose passing the SAME PoseClear gates wins. 22.5 deg steps
+    // because the clear windows are narrow (the mango's are ~22 deg).
+    private static bool TryBearingGrid(Bounds b, float h, Vector3 toCentre, string goName,
+        System.Collections.Generic.List<Bounds> buildings,
+        System.Collections.Generic.List<string> buildingNames,
+        System.Collections.Generic.List<CanopySphere> canopies,
+        out Vector3 playerPos, out Vector3 camPos, out Vector3 lookTarget, out int usedBearing)
+    {
+        float[] standoffs = new float[] { 3.5f, 5.5f };
+        for (int ms = 0; ms < standoffs.Length; ms++)
+        {
+            for (int mb = 0; mb < 16; mb++)
+            {
+                Vector3 dir = Quaternion.Euler(0f, mb * 22.5f, 0f) * toCentre;
+                dir.y = 0f;
+                dir.Normalize();
+                Vector3 pp = b.center + dir * standoffs[ms];
+                pp.y = 0.5f;
+                Vector3 cp = pp + dir * 4.0f + new Vector3(0f, 1.7f, 0f);
+                Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
+                Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
+                Vector3 lt = (chest + objPoint) * 0.5f;
+                if (!PoseClear(pp, cp, lt, goName, buildings, buildingNames, canopies))
+                {
+                    Debug.Log("[SizeCheck] " + goName + " bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                        + standoffs[ms].ToString("F1") + " m rejected (see rejection line above)");
+                    continue;
+                }
+                playerPos = pp;
+                camPos = cp;
+                lookTarget = lt;
+                usedBearing = mb;
+                Debug.Log("[SizeCheck] " + goName + " grid pose bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                    + standoffs[ms].ToString("F1") + " m player=" + pp + " cam=" + cp);
+                return true;
+            }
+        }
+        playerPos = Vector3.zero;
+        camPos = Vector3.zero;
+        lookTarget = Vector3.zero;
+        usedBearing = -1;
+        return false;
+    }
+
+    // PHASE 7 FIXUP - PoseClear gate 1 only: is the player or the
+    // camera inside any building footprint (same pads)? Used to judge
+    // the centre-side fallback — a ray graze is tolerated, but a
+    // camera inside a wall is never a usable photo.
+    private static bool PoseInsideBuilding(Vector3 playerPos, Vector3 camPos,
+        System.Collections.Generic.List<Bounds> buildings)
+    {
+        foreach (Bounds b in buildings)
+        {
+            if (PointInAABBXZ(playerPos, b, 0.5f)) return true;
+            if (PointInAABBXZ(camPos, b, 0.3f)) return true;
+        }
+        return false;
     }
 
     // Is the point (XZ only) inside the box's footprint? Only meaningful
