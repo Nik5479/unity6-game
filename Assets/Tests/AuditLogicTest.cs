@@ -74,7 +74,7 @@ public class AuditLogicTest
         {
             System.Type t = asm.GetType(typeName);
             if (t == null) continue;
-            foreach (Object o in Object.FindObjectsOfType(t))
+            foreach (UnityEngine.Object o in UnityEngine.Object.FindObjectsOfType(t))
             {
                 Behaviour b = o as Behaviour;
                 if (b == null) continue;
