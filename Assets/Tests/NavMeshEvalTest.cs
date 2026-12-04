@@ -70,7 +70,9 @@ public class NavMeshEvalTest
                 readable = m.isReadable;
                 // Index counts are metadata (no vertex-array alloc),
                 // so this probe is cheap even on the 213k-tri shivling.
-                for (int s = 0; s < m.subMeshCount; s++) tris += m.GetIndexCount(s) / 3;
+                // GetIndexCount returns uint in Unity 6 — cast to int
+                // (single-mesh tri counts are far below int.MaxValue).
+                for (int s = 0; s < m.subMeshCount; s++) tris += (int)(m.GetIndexCount(s) / 3);
             }
             catch (System.Exception e)
             {
