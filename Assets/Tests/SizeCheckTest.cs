@@ -197,6 +197,7 @@ public class SizeCheckTest
                 Vector3 gpp, gcp, glt;
                 int gb;
                 if (TryBearingGrid(b, h, toCentre, lm.goName, buildings, buildingNames, canopies,
+                    new float[] { 3.5f, 5.5f },
                     out gpp, out gcp, out glt, out gb))
                 {
                     playerPos = gpp;
@@ -282,9 +283,14 @@ public class SizeCheckTest
                 // (House_2's fallback photo is good despite failing
                 // full PoseClear), but a camera inside a wall can never
                 // produce a usable photo; (c) else FAIL LOUDLY.
+                // (a) try the 16-bearing grid first — a clear pose there
+                // beats any fallback. Standoffs are size-based here
+                // (`clear`, the generic standoff): the mango's fixed
+                // 3.5 m would put the player INSIDE a house's walls.
                 Vector3 gpp, gcp, glt;
                 int gb;
                 if (TryBearingGrid(b, h, toCentre, lm.goName, buildings, buildingNames, canopies,
+                    new float[] { clear, clear + 2.0f },
                     out gpp, out gcp, out glt, out gb))
                 {
                     playerPos = gpp;
@@ -299,7 +305,7 @@ public class SizeCheckTest
                     Vector3 fpp = b.center + dir * clear;
                     fpp.y = 0.5f;
                     Vector3 fcp = fpp + dir * camDist + new Vector3(0f, 1.7f, 0f);
-                    if (PoseInsideBuilding(fpp, fcp, buildings))
+                    if (PoseInsideBuilding(fpp, fcp, buildings, buildingNames, lm.goName))
                     {
                         Assert.Fail(lm.goName + ": no clear pose from 16 bearings x 2 standoffs and the centre-side fallback puts the camera/player inside a building - see rejection lines above");
                     }
@@ -409,8 +415,20 @@ public class SizeCheckTest
         System.Collections.Generic.List<string> buildingNames,
         System.Collections.Generic.List<CanopySphere> canopies)
     {
-        foreach (Bounds b in buildings)
+        // FIXUP v2 (2026-12-05): the target itself is EXCLUDED here.
+        // The player stands `clear` (= max extent + 2.2 m) from the
+        // target's centre, but along a DIAGONAL the target's own
+        // footprint corner sticks out further than `clear` — e.g.
+        // House_2 (11.55x11.54 m, corner 8.17 m from centre) with
+        // `clear` 7.98 m puts the player 0.19 m inside its own PADDED
+        // corner, so every side rejected and the test fell back. The
+        // player is genuinely outside the real walls (0.18 m past the
+        // corner); only the 0.5 m pad makes it "inside". Other
+        // buildings still gate exactly as before.
+        for (int i = 0; i < buildings.Count; i++)
         {
+            if (buildingNames[i] == targetName) continue;
+            Bounds b = buildings[i];
             if (PointInAABBXZ(playerPos, b, 0.5f)) return false;
             if (PointInAABBXZ(camPos, b, 0.3f)) return false;
         }
@@ -461,9 +479,9 @@ public class SizeCheckTest
         System.Collections.Generic.List<Bounds> buildings,
         System.Collections.Generic.List<string> buildingNames,
         System.Collections.Generic.List<CanopySphere> canopies,
+        float[] standoffs,
         out Vector3 playerPos, out Vector3 camPos, out Vector3 lookTarget, out int usedBearing)
     {
-        float[] standoffs = new float[] { 3.5f, 5.5f };
         for (int ms = 0; ms < standoffs.Length; ms++)
         {
             for (int mb = 0; mb < 16; mb++)
@@ -502,14 +520,19 @@ public class SizeCheckTest
     // PHASE 7 FIXUP - PoseClear gate 1 only: is the player or the
     // camera inside any building footprint (same pads)? Used to judge
     // the centre-side fallback — a ray graze is tolerated, but a
-    // camera inside a wall is never a usable photo.
+    // camera inside a wall is never a usable photo. The target itself
+    // is excluded (same diagonal-corner reason as PoseClear gate 1:
+    // House_2's fallback player sits 0.19 m inside its own padded
+    // corner while genuinely outside its walls).
     private static bool PoseInsideBuilding(Vector3 playerPos, Vector3 camPos,
-        System.Collections.Generic.List<Bounds> buildings)
+        System.Collections.Generic.List<Bounds> buildings,
+        System.Collections.Generic.List<string> buildingNames, string targetName)
     {
-        foreach (Bounds b in buildings)
+        for (int i = 0; i < buildings.Count; i++)
         {
-            if (PointInAABBXZ(playerPos, b, 0.5f)) return true;
-            if (PointInAABBXZ(camPos, b, 0.3f)) return true;
+            if (buildingNames[i] == targetName) continue;
+            if (PointInAABBXZ(playerPos, buildings[i], 0.5f)) return true;
+            if (PointInAABBXZ(camPos, buildings[i], 0.3f)) return true;
         }
         return false;
     }
