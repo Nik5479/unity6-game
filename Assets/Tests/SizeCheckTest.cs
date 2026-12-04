@@ -271,44 +271,23 @@ public class SizeCheckTest
             }
             if (usedSide < 0)
             {
-                // PHASE 7 FIXUP (2026-12-05): the centre-side fallback
-                // can put the camera inside a wall — run 47434188869
-                // shot House_5 from inside the player-house thatch
-                // (fallback cam (-5.48, 2.20, 5.48)) while the test
-                // PASSED. So: (a) try the 16-bearing grid first — a
-                // clear pose there beats any fallback; (b) else keep
-                // the centre-side fallback ONLY if the camera and the
-                // player are outside every building AABB (same pads as
-                // PoseClear gate 1) — a ray graze is tolerated
-                // (House_2's fallback photo is good despite failing
-                // full PoseClear), but a camera inside a wall can never
-                // produce a usable photo; (c) else FAIL LOUDLY.
-                // (a) try the 16-bearing grid first — a clear pose there
-                // beats any fallback. Standoffs are size-based here
-                // (`clear`, the generic standoff): the mango's fixed
-                // 3.5 m would put the player INSIDE a house's walls.
-                Vector3 gpp, gcp, glt;
-                int gb;
-                if (TryBearingGrid(b, h, toCentre, lm.goName, buildings, buildingNames, canopies,
-                    new float[] { clear, clear + 2.0f },
-                    out gpp, out gcp, out glt, out gb))
+                // PHASE 7 FIXUP 3 (2026-12-05): fallback FIRST, grid
+                // SECOND. Run 47443184878 showed grid-first can pick a
+                // gates-clean but ugly pose: the banyan's grid pose
+                // (bearing 90) put a tractor across the foreground
+                // (PoseClear knows buildings + canopies, not props),
+                // while its centre-side fallback was acceptable. So:
+                // (a) if the centre-side fallback is building-clean,
+                // keep it — the known behaviour (House_2, banyan);
+                // (b) else try the 16-bearing grid (House_5: fallback
+                // camera sits in the player-house thatch, grid finds
+                // the 112.5 deg pose); (c) else FAIL LOUDLY.
+                Vector3 dir = toCentre;
+                Vector3 fpp = b.center + dir * clear;
+                fpp.y = 0.5f;
+                Vector3 fcp = fpp + dir * camDist + new Vector3(0f, 1.7f, 0f);
+                if (!PoseInsideBuilding(fpp, fcp, buildings, buildingNames, lm.goName))
                 {
-                    playerPos = gpp;
-                    camPos = gcp;
-                    lookTarget = glt;
-                    usedSide = gb;
-                    Debug.Log("[SizeCheck] " + lm.goName + ": no clear side, using grid pose bearing " + gb);
-                }
-                else
-                {
-                    Vector3 dir = toCentre;
-                    Vector3 fpp = b.center + dir * clear;
-                    fpp.y = 0.5f;
-                    Vector3 fcp = fpp + dir * camDist + new Vector3(0f, 1.7f, 0f);
-                    if (PoseInsideBuilding(fpp, fcp, buildings, buildingNames, lm.goName))
-                    {
-                        Assert.Fail(lm.goName + ": no clear pose from 16 bearings x 2 standoffs and the centre-side fallback puts the camera/player inside a building - see rejection lines above");
-                    }
                     Debug.LogWarning("[SizeCheck] " + lm.goName + ": no clear side, using centre side");
                     playerPos = fpp;
                     camPos = fcp;
@@ -316,6 +295,29 @@ public class SizeCheckTest
                     Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
                     lookTarget = (chest + objPoint) * 0.5f;
                     usedSide = 0;
+                }
+                else
+                {
+                    // (b) try the 16-bearing grid — standoffs are
+                    // size-based here (`clear`, the generic standoff):
+                    // the mango's fixed 3.5 m would put the player
+                    // INSIDE a house's walls.
+                    Vector3 gpp, gcp, glt;
+                    int gb;
+                    if (TryBearingGrid(b, h, toCentre, lm.goName, buildings, buildingNames, canopies,
+                        new float[] { clear, clear + 2.0f },
+                        out gpp, out gcp, out glt, out gb))
+                    {
+                        playerPos = gpp;
+                        camPos = gcp;
+                        lookTarget = glt;
+                        usedSide = gb;
+                        Debug.Log("[SizeCheck] " + lm.goName + ": no clear side, using grid pose bearing " + gb);
+                    }
+                    else
+                    {
+                        Assert.Fail(lm.goName + ": no clear pose from 16 bearings x 2 standoffs and the centre-side fallback puts the camera/player inside a building - see rejection lines above");
+                    }
                 }
             }
             Debug.Log("[SizeCheck] " + lm.goName + " pose side " + usedSide
