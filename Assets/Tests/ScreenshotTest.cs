@@ -767,8 +767,21 @@ public class ScreenshotTest
         player.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
         cam.transform.position = new Vector3(-15.8f, 2f, 0.2f);
         cam.transform.LookAt(new Vector3(-17.25f, 2f, 7.75f));
+        // FOV 50 (not the default 60): the camera sits in a 0.7 m gap
+        // between House_8's east wall (x=-16.2) and the clinic's west
+        // face (x=-15.5), so at the default FOV both walls fill the
+        // frame edges and the house+hero read small. A narrower FOV
+        // crops the near walls out and puts Nilesh (~40% of frame
+        // height) and the full house (~59% wide, ~80% tall) large in
+        // frame — and it compresses perspective, which HELPS the scale
+        // proof (player 5.0 m from the camera, wall 5.5 m). The FOV is
+        // restored right after the render so the dusk/night shots keep
+        // the default framing.
+        float savedFov = cam.fieldOfView;
+        cam.fieldOfView = 50f;
         yield return null;
         string shot21 = RenderScreenshot(cam, "hero-scale-house7.png", 1280, 720);
+        cam.fieldOfView = savedFov;
         cam.transform.position = savedPos;
         cam.transform.rotation = savedRot;
         if (follow19 != null) follow19.enabled = true;
