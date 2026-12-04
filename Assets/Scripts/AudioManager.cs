@@ -66,6 +66,33 @@ public class AudioManager : MonoBehaviour
     private int m_3dIndex;
     private int m_footstepAlt;
     private Coroutine m_ambienceFade;
+    // PHASE 3 (2026-12-04): cached Camera.main for DefaultPosition
+    // (was a tag search on every positional Play* call).
+    private Camera m_mainCam;
+
+    // PHASE 3 (2026-12-04): load gate. Before this change, any Play*
+    // call made before LoadAllClips finished was silently dropped
+    // (GetClip returned null) — an early knock / click at boot simply
+    // never played, with no log to say so. Play* calls now queue
+    // (bounded, in order) and drain once loading completes; ambience
+    // fades requested early are applied then too. Nothing else about
+    // audio behaviour changes: a clip that failed to load is still a
+    // safe no-op when its turn comes.
+    private bool m_clipsLoaded;
+    private struct PendingPlay
+    {
+        public string file;
+        public Vector3 position;
+        public float volume;
+        public float pitch;
+        public bool is3D;
+    }
+    private readonly List<PendingPlay> m_pendingPlays = new List<PendingPlay>();
+    private const int kMaxPendingPlays = 24;
+    private bool m_pendingAmbience;
+    private float m_pendingWindTarget;
+    private float m_pendingCricketTarget;
+    private float m_pendingAmbienceSeconds;
 
     // ------------------------------------------------------------------
     // Bootstrap: create the persistent GameObject before the first scene.
@@ -164,6 +191,40 @@ public class AudioManager : MonoBehaviour
         }
         m_ambienceWind.clip = GetClip(kNightWind);
         m_ambienceCrickets.clip = GetClip(kNightCrickets);
+        // PHASE 3: loading is done — drain anything that was queued
+        // while clips were still loading, then apply a pending ambience
+        // fade (a StartNightAmbience issued before load finished).
+        m_clipsLoaded = true;
+        DrainPendingPlays();
+        if (m_pendingAmbience)
+        {
+            m_pendingAmbience = false;
+            if (m_ambienceFade != null) StopCoroutine(m_ambienceFade);
+            m_ambienceFade = StartCoroutine(FadeAmbience(m_pendingWindTarget, m_pendingCricketTarget, m_pendingAmbienceSeconds));
+        }
+    }
+
+    // PHASE 3: play the queued one-shots in call order. The queue is
+    // copied then cleared first so a drained play can never re-queue.
+    // Clips that failed to load are still safe no-ops inside Play3D/Play2D.
+    private void DrainPendingPlays()
+    {
+        if (m_pendingPlays.Count == 0) return;
+        PendingPlay[] queued = m_pendingPlays.ToArray();
+        m_pendingPlays.Clear();
+        foreach (PendingPlay p in queued)
+        {
+            if (p.is3D) Play3D(p.file, p.position, p.volume, p.pitch);
+            else Play2D(p.file, p.volume, p.pitch);
+        }
+    }
+
+    private void QueuePendingPlay(string file, Vector3 position, float volume, float pitch, bool is3D)
+    {
+        // Bounded: past the cap the newest call is dropped (old behaviour
+        // for that call) rather than letting the queue grow unbounded.
+        if (m_pendingPlays.Count >= kMaxPendingPlays) return;
+        m_pendingPlays.Add(new PendingPlay { file = file, position = position, volume = volume, pitch = pitch, is3D = is3D });
     }
 
     private AudioClip GetClip(string file)
@@ -177,6 +238,12 @@ public class AudioManager : MonoBehaviour
     // ------------------------------------------------------------------
     private void Play3D(string file, Vector3 position, float volume, float pitch)
     {
+        // PHASE 3: queue until loading finishes instead of silently dropping.
+        if (!m_clipsLoaded)
+        {
+            QueuePendingPlay(file, position, volume, pitch, true);
+            return;
+        }
         AudioClip clip = GetClip(file);
         if (clip == null) return; // safe no-op until the clip has loaded
         AudioSource src = m_3dPool[m_3dIndex];
@@ -188,6 +255,12 @@ public class AudioManager : MonoBehaviour
 
     private void Play2D(string file, float volume, float pitch)
     {
+        // PHASE 3: queue until loading finishes instead of silently dropping.
+        if (!m_clipsLoaded)
+        {
+            QueuePendingPlay(file, Vector3.zero, volume, pitch, false);
+            return;
+        }
         AudioClip clip = GetClip(file);
         if (clip == null) return;
         m_2dSource.pitch = pitch;
@@ -196,8 +269,9 @@ public class AudioManager : MonoBehaviour
 
     private Vector3 DefaultPosition()
     {
-        Camera cam = Camera.main;
-        return cam != null ? cam.transform.position : Vector3.zero;
+        // PHASE 3: Camera.main cached (was a tag search per call).
+        if (m_mainCam == null) m_mainCam = Camera.main;
+        return m_mainCam != null ? m_mainCam.transform.position : Vector3.zero;
     }
 
     private static AudioManager Instance
@@ -211,8 +285,10 @@ public class AudioManager : MonoBehaviour
 
     // ==================================================================
     // PUBLIC STATIC API — this is what the game scripts call.
-    // Every method is null-safe: if audio isn't ready yet, it does
-    // nothing instead of crashing.
+    // Every method is null-safe: if audio isn't ready yet, one-shot
+    // calls are queued (bounded) and played once loading finishes,
+    // and a clip that failed to load stays a safe no-op — nothing here
+    // can crash the game or block a build.
     // ==================================================================
 
     /// <summary>One door knock (wood thud). Call once per knock; the
@@ -336,6 +412,17 @@ public class AudioManager : MonoBehaviour
     {
         AudioManager m = Instance;
         if (m == null) return;
+        // PHASE 3: requested before load finished — remember it and fade
+        // in once the clips exist (the old code started a fade whose
+        // clips were null, so the ambience never came up).
+        if (!m.m_clipsLoaded)
+        {
+            m.m_pendingAmbience = true;
+            m.m_pendingWindTarget = 0.45f;
+            m.m_pendingCricketTarget = 0.32f;
+            m.m_pendingAmbienceSeconds = 3f;
+            return;
+        }
         if (m.m_ambienceFade != null) m.StopCoroutine(m.m_ambienceFade);
         m.m_ambienceFade = m.StartCoroutine(m.FadeAmbience(0.45f, 0.32f, 3f));
     }
@@ -344,6 +431,17 @@ public class AudioManager : MonoBehaviour
     {
         AudioManager m = Instance;
         if (m == null) return;
+        // PHASE 3: same gate as Start — a stop requested before load
+        // finished must win over a queued start (it overwrites the
+        // pending targets, so the drain applies the stop, not the start).
+        if (!m.m_clipsLoaded)
+        {
+            m.m_pendingAmbience = true;
+            m.m_pendingWindTarget = 0f;
+            m.m_pendingCricketTarget = 0f;
+            m.m_pendingAmbienceSeconds = 2f;
+            return;
+        }
         if (m.m_ambienceFade != null) m.StopCoroutine(m.m_ambienceFade);
         m.m_ambienceFade = m.StartCoroutine(m.FadeAmbience(0f, 0f, 2f));
     }

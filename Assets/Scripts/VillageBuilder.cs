@@ -234,9 +234,18 @@ public class VillageBuilder : MonoBehaviour
     // Wired out for other systems.
     public DoorController playerDoor;
     public Transform monster;
-    // Follow-up 2026-11-07: the real HellDemon model, loaded async during
-    // the village build; BuildMonster() returns it when present.
+    // Follow-up 2026-11-07: the real HellDemon model. PHASE 3: it loads
+    // async when the night sequence starts (StartHellDemonLoad), NOT
+    // during the village build — 14 MB the player never sees before
+    // night. Until the night load completes (or if it fails),
+    // BuildMonster()'s capsule fallback is the monster.
     private GameObject monsterModel;
+    // PHASE 3 — HELLDEMON DEFERRAL. monsterKnock is the live knock
+    // machine (for the night-load swap); hellDemonLoading/Loaded guard
+    // the one-shot night load.
+    private MonsterKnock monsterKnock;
+    private bool hellDemonLoading;
+    private bool hellDemonLoaded;
     public Transform doorFront;
     public Pickup foodPickup;
     public Pickup waterPickup;
@@ -308,11 +317,12 @@ public class VillageBuilder : MonoBehaviour
     private Shader standardShader;
     private Text bootStatusText;
     // ROUND 4 (loading): full-screen dim + centre line shown while the
-    // village builds, hidden by FinishBuild(). The BootStatus text
+    // village builds, hidden by OpenCoreGate() (PHASE 3: at core
+    // readiness, not at full build). The BootStatus text
     // (per-model progress) sits above it.
     private GameObject loadingOverlay;
     // ROUND 4 (loading fix): the MobileCanvas reference, cached in Awake.
-    // GameObject.Find CANNOT find an inactive object, so FinishBuild()
+    // GameObject.Find CANNOT find an inactive object, so OpenCoreGate()
     // must use this field — Find("MobileCanvas") there returns null and
     // the HUD stays hidden forever (joystick/buttons never come back).
     private GameObject mobileCanvas;
@@ -336,6 +346,20 @@ public class VillageBuilder : MonoBehaviour
     // for this flag (signalled by a "ModelsLoaded" GameObject — the test
     // assembly cannot reference game classes) before asserting/screenshots.
     public static bool AllModelsLoaded;
+    // PHASE 3 — PROGRESSIVE ENABLE. CoreReady means the CORE set is built
+    // (player house + chowk + Nilesh) and the input gate is open; the
+    // jungle ring + distant landmarks may still be streaming.
+    // ModelsLoaded keeps its old meaning: the FULL build (tests poll it —
+    // do not change its semantics). Signalled by a "CoreReady" GameObject,
+    // like ModelsLoaded.
+    public static bool CoreReady;
+    // PHASE 3 — LOAD PIPELINE. Bounded concurrency for the parallel build
+    // groups (see RunParallelSteps): at most this many LoadModel
+    // coroutines interleave at once. _loadStepTimes collects per-step
+    // durations for the [LoadTime] summary in FinishBuild.
+    private const int kMaxConcurrentLoads = 3;
+    private readonly System.Collections.Generic.List<string> _loadStepTimes =
+        new System.Collections.Generic.List<string>();
     // Bed spot inside Nilesh's house (set while building the house, so the
     // real hospital-bed model lands exactly where the primitive bed was).
     private Vector3 playerBedPos = new Vector3(-11f, 0f, 4.3f);
@@ -401,7 +425,7 @@ public class VillageBuilder : MonoBehaviour
         // ROUND 4 (loading): the HUD is built in SetupCameraAndUIEarly
         // (MobileControls.Awake runs synchronously on AddComponent), so
         // hide it now — the joystick/buttons sit behind the loading
-        // screen until FinishBuild() shows them again. The input gate
+        // screen until OpenCoreGate() shows them again. The input gate
         // in PlayerController is the real block; hiding the HUD is so
         // the player never sees dead controls. Cache the reference:
         // Find() cannot see it once it is inactive.
@@ -410,6 +434,7 @@ public class VillageBuilder : MonoBehaviour
 
         // Each step is isolated: one failing step must not kill the village.
         AllModelsLoaded = false;
+        CoreReady = false;
         // Freeze fix: arm the build deadline and the per-model progress
         // display (so the player sees models loading, not a frozen
         // "Building..." line).
@@ -509,7 +534,9 @@ public class VillageBuilder : MonoBehaviour
 
     // Phase 3: async village build. Real Sketchfab models load one by one
     // (each with a primitive fallback); a failed model never kills the
-    // village. SetupSystems/SceneAmbience run after everything is placed.
+    // village. SetupSystems/SceneAmbience run at the core gate
+    // (OpenCoreGate), not after everything is placed — see
+    // BuildVillageAsync below for the two-group structure.
     // AUDIT M4: an exception thrown inside a nested build iterator used to
     // end the whole coroutine chain without running the finally block, so
     // SetupSystems (night, monster, GameManager) never ran. SafeStep drives
@@ -523,7 +550,10 @@ public class VillageBuilder : MonoBehaviour
             // ROUND 4 (pop-in): if the watchdog already called
             // FinishBuild() (buildFinished), stop placing objects — the
             // player is already playing behind the loading gate, and any
-            // object placed after the gate opens is a pop-in.
+            // object placed after the FULL build is a pop-in. (PHASE 3:
+            // the gate now opens earlier, at CoreReady, while the jungle
+            // ring + landmarks intentionally stream in — only
+            // FinishBuild, not the core gate, stops placement.)
             if (buildFinished) yield break;
             System.Collections.IEnumerator top = stack.Peek();
             bool moved = false; object cur = null; bool failed = false;
@@ -558,30 +588,45 @@ public class VillageBuilder : MonoBehaviour
         }
     }
 
+    // PHASE 3 (2026-12-04) — LOAD PIPELINE. The build runs in two
+    // bounded-parallel groups (cap 3 — see RunParallelSteps), then the
+    // expansion and the sync tail:
+    //   CORE (gate): PlayerModel (Nilesh) + Houses (player house + door
+    //     + interior, houses 2-6) + WellAndLamp (well + chowk lamp +
+    //     pickups). When these three finish, OpenCoreGate() opens the
+    //     input gate — the player moves while the rest streams in.
+    //   STREAM: JungleAndFences (hero trees + jungle ring + fences) +
+    //     Props (vehicles/animals/props) + NewModels (temple/school/
+    //     haveli/NPCs/landmarks). Independent of each other and of the
+    //     core group (all cross-step state is main-thread only).
+    //   Then Expansion (depends on the clone sources the earlier groups
+    //     loaded), then the sync tail (Field/WarmLights/CleanupStrays/
+    //     Moon/ValidateVillage), then FinishBuild signals ModelsLoaded
+    //     (= FULL build, unchanged semantics).
     private System.Collections.IEnumerator BuildVillageAsync()
     {
         StartCoroutine(BuildWatchdog());
         try
         {
-            yield return SafeStep("PlayerModel", BuildPlayerModelAsync());
+            // CORE group — the gate set. All three run concurrently
+            // (cap 3); the gate opens when the SLOWEST finishes.
+            yield return RunParallelSteps("Core",
+                new string[] { "PlayerModel", "Houses", "WellAndLamp" },
+                new System.Func<System.Collections.IEnumerator>[]
+                    { BuildPlayerModelAsync, BuildHousesAsync, BuildWellAndLampAsync },
+                kMaxConcurrentLoads);
             if (buildFinished) yield break;
-            yield return SafeStep("Houses", BuildHousesAsync());
-            if (buildFinished) yield break;
-            yield return SafeStep("WellAndLamp", BuildWellAndLampAsync());
-            if (buildFinished) yield break;
-            // Freeze fix: the monster is gameplay-critical (the night
-            // knock IS the game) — load it early, while the deadline
-            // still allows it, instead of last (where a slow phone never
-            // reached it and the game started with the capsule fallback).
-            yield return SafeStep("MonsterModel", BuildMonsterModelAsync());
-            if (buildFinished) yield break;
+            // The player can move from here; the rest streams in behind
+            // the (now hidden) loading screen.
+            OpenCoreGate();
             RunStep("Field", BuildField);
             if (buildFinished) yield break;
-            yield return SafeStep("JungleAndFences", BuildJungleAndFencesAsync());
-            if (buildFinished) yield break;
-            yield return SafeStep("Props", BuildPropsAsync());
-            if (buildFinished) yield break;
-            yield return SafeStep("NewModels", BuildNewModelsAsync());
+            // STREAM group — distant content. Independent steps, same cap.
+            yield return RunParallelSteps("Stream",
+                new string[] { "JungleAndFences", "Props", "NewModels" },
+                new System.Func<System.Collections.IEnumerator>[]
+                    { BuildJungleAndFencesAsync, BuildPropsAsync, BuildNewModelsAsync },
+                kMaxConcurrentLoads);
             if (buildFinished) yield break;
             // VILLAGE EXPANSION (DESIGN.md §10.1): after NewModels (every
             // clone source — houses, handpump, lantern, animals, basket /
@@ -609,23 +654,284 @@ public class VillageBuilder : MonoBehaviour
             GameObject signal = new GameObject("ModelsLoaded");
             signal.transform.SetParent(villageRoot, false);
             // Freeze fix 2026-11-08: the game MUST start even when the
-            // build was cut short by the deadline (or a step threw) —
-            // SetupSystems creates the DayNightCycle + GameManager +
-            // MonsterKnock, and without it the game sat frozen at
-            // "Village: building... Field OK" for 5+ min on a 4 GB phone.
-            // FinishBuild is idempotent, so it can never wire the
-            // systems twice.
+            // build was cut short by the deadline (or a step threw).
+            // SetupSystems now runs at the core gate (OpenCoreGate);
+            // FinishBuild only signals full completion. FinishBuild is
+            // idempotent, so it can never wire the systems twice.
             FinishBuild();
         }
     }
 
+    // PHASE 3 — BOUNDED PARALLEL LOADS. Runs a group of build steps
+    // concurrently with at most `cap` steps in flight. Concurrency-safety
+    // finding (verified in code, 2026-12-04): Unity coroutines all run on
+    // the main thread, and each LoadModel coroutine only YIELDS while its
+    // glTFast Task parses/decodes on background threads — every
+    // Unity-object touch (InstantiateMainSceneAsync's scene writes,
+    // Normalize, material fix-ups, collider registration, _modelCache
+    // writes, LoadTimings, OnProgress) happens on the main thread inside
+    // one MoveNext slice, so the main-thread work never truly overlaps.
+    // The cap bounds in-flight memory/CPU (each in-flight import holds
+    // its parsed glTF + decoded RGBA32 textures), not thread safety.
+    // glTFast's own concurrent-import safety is assumed from its design
+    // (one independent GltfImport per LoadModel call, no shared loader
+    // state) — it cannot be proven headless; CI + the phone test must
+    // confirm no import ever corrupts another. Each step is still driven
+    // through SafeStep, so one failing step never kills the group, and a
+    // step that starts after FinishBuild (watchdog) stops placing
+    // objects instead of popping them in.
+    private System.Collections.IEnumerator RunParallelSteps(
+        string groupName, string[] names,
+        System.Func<System.Collections.IEnumerator>[] runs, int cap)
+    {
+        float t0 = Time.realtimeSinceStartup;
+        int count = names.Length;
+        bool[] done = new bool[count];
+        int next = 0;
+        int finished = 0;
+        while (finished < count)
+        {
+            // Start steps until the concurrency cap is reached.
+            while (next < count && !buildFinished)
+            {
+                int running = 0;
+                for (int i = 0; i < next; i++) if (!done[i]) running++;
+                if (running >= cap) break;
+                int idx = next++;
+                StartCoroutine(RunStepTracked(names[idx], runs[idx](), idx, done));
+            }
+            yield return null;
+            finished = 0;
+            for (int i = 0; i < count; i++) if (done[i]) finished++;
+            if (buildFinished && finished < count)
+            {
+                // Watchdog/deadline opened the gate mid-group — stop
+                // waiting. The tracked steps wind themselves down via
+                // SafeStep's buildFinished check; nothing else starts.
+                Debug.LogWarning("[LoadTime] Group " + groupName + " cut short by FinishBuild ("
+                    + finished + "/" + count + " steps done)");
+                yield break;
+            }
+        }
+        Debug.Log("[LoadTime] Group " + groupName + ": "
+            + (Time.realtimeSinceStartup - t0).ToString("F1") + "s");
+    }
+
+    // One step inside a parallel group: SafeStep isolation + per-step
+    // [LoadTime] duration. The finally guarantees the done flag is set
+    // even when SafeStep stops the step early (buildFinished).
+    private System.Collections.IEnumerator RunStepTracked(
+        string name, System.Collections.IEnumerator root, int index, bool[] done)
+    {
+        float t0 = Time.realtimeSinceStartup;
+        try
+        {
+            yield return SafeStep(name, root);
+        }
+        finally
+        {
+            float dt = Time.realtimeSinceStartup - t0;
+            _loadStepTimes.Add(name + ": " + dt.ToString("F1") + "s");
+            Debug.Log("[LoadTime] Step " + name + ": " + dt.ToString("F1") + "s");
+            done[index] = true;
+        }
+    }
+
+    // PHASE 3 — PROGRESSIVE ENABLE. Opens the game once the CORE set is
+    // ready: the player house (+ working door/interior), the chowk (well
+    // + lamp + pickups) and the real Nilesh model. The player can move
+    // and play while the jungle ring + distant landmarks stream in.
+    // Idempotent: the watchdog path through FinishBuild can reach it when
+    // the core group itself was cut short. SetupSystems/SceneAmbience run
+    // HERE (not in FinishBuild) so the day/night cycle, GameManager,
+    // torch and monster exist from the first playable frame — the HUD
+    // buttons no-op on nulls, but the door ACTION and the intro subtitles
+    // need the real systems.
+    private bool coreGateOpened;
+    private void OpenCoreGate()
+    {
+        if (coreGateOpened) return;
+        // Teardown guard: if the scene is going away, do not wire systems.
+        if (villageRoot == null || gameObject == null || !gameObject.scene.isLoaded) return;
+        coreGateOpened = true;
+        // CoreReady signal (same pattern as ModelsLoaded — the test
+        // assembly cannot reference game classes, so it polls for this
+        // GameObject).
+        CoreReady = true;
+        GameObject coreSignal = new GameObject("CoreReady");
+        coreSignal.transform.SetParent(villageRoot, false);
+        // Shader pre-warm BEFORE input opens: one explicit full render of
+        // the core set (see WarmupShaders). Cheap: a single frame's work,
+        // cost logged.
+        WarmupShaders();
+        RunStep("SetupSystems", SetupSystems);
+        RunStep("SceneAmbience", SetupSceneAmbience);
+        // ROUND 4 (loading): the core village is built — release the input
+        // gate and show the HUD. This runs for every exit (normal core
+        // completion, deadline-skip, watchdog) because OpenCoreGate is the
+        // single funnel. The loading dim hides; the "N objects built"
+        // banner comes later, from FinishBuild.
+        GameObject player = GameObject.Find("Player");
+        PlayerController pc = (player != null) ? player.GetComponent<PlayerController>() : null;
+        if (pc != null) pc.inputEnabled = true;
+        // ROUND 5 (camera): refresh the camera's occluder list so the
+        // core structures join the collision test before the player can
+        // drag the camera. Streamed structures (temple, haveli, House_7+)
+        // join it at FinishBuild (see below) — they arrive after the
+        // gate, so a second refresh then is what keeps the camera out
+        // of them.
+        CameraFollow follow = mainCam != null ? mainCam.GetComponent<CameraFollow>() : null;
+        if (follow != null) follow.RefreshOccluders();
+        // ROUND 4 (loading fix): use the cached reference — Find() returns
+        // null for the inactive canvas, which silently left the HUD hidden.
+        if (mobileCanvas != null) mobileCanvas.SetActive(true);
+        if (loadingOverlay != null) loadingOverlay.SetActive(false);
+        SetBootStatus("Village: core ready — baaki gaon aa raha hai...");
+        StartCoroutine(IntroSequence());
+        StartCoroutine(VerifyCameraView());
+        Debug.Log("[LoadTime] Core ready: " + (Time.realtimeSinceStartup - buildStartTime).ToString("F1")
+            + "s (player house + chowk + Nilesh; jungle/landmarks still streaming)");
+    }
+
+    // PHASE 3 — SHADER PRE-WARM (cheap). One explicit render of the core
+    // set through the main camera while the loading dim is still opaque,
+    // so the first visible frame after the gate opens does not pay shader
+    // compile for the core materials. Deliberately NOT
+    // Shader.WarmupAllShaders(): that compiles every variant in the build
+    // (seconds of stall, most of it unused). Cost is logged.
+    // LIMITATION: streamed content (jungle ring, temple, haveli...) cannot
+    // be warmed before it exists — its shaders compile on first visibility
+    // after the gate. That is the accepted cost of streaming distant
+    // objects; the core set (what the player looks at first) is warm.
+    private void WarmupShaders()
+    {
+        float t0 = Time.realtimeSinceStartup;
+        int materials = 0;
+        var shaders = new System.Collections.Generic.HashSet<string>();
+        if (villageRoot != null)
+        {
+            foreach (Renderer r in villageRoot.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null) continue;
+                foreach (Material m in r.sharedMaterials)
+                {
+                    if (m == null || m.shader == null) continue;
+                    materials++;
+                    shaders.Add(m.shader.name);
+                }
+            }
+        }
+        GameObject player = GameObject.Find("Player");
+        if (player != null)
+        {
+            foreach (Renderer r in player.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null) continue;
+                foreach (Material m in r.sharedMaterials)
+                {
+                    if (m == null || m.shader == null) continue;
+                    materials++;
+                    shaders.Add(m.shader.name);
+                }
+            }
+        }
+        // The actual warm-up: a full render now that every core object
+        // exists. The scene renders behind the opaque dim every frame
+        // during the build, but only this render is guaranteed to see the
+        // complete core set.
+        try
+        {
+            if (mainCam != null) mainCam.Render();
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[LoadTime] ShaderWarmup render failed (continuing without it): " + e.Message);
+        }
+        Debug.Log("[LoadTime] ShaderWarmup: " + ((Time.realtimeSinceStartup - t0) * 1000f).ToString("F0")
+            + "ms (" + shaders.Count + " shaders, " + materials + " materials)");
+    }
+
+    // PHASE 3 — HELLDEMON DEFERRAL. The demon (14 MB) no longer loads at
+    // startup: the capsule-monster fallback (BuildMonster) is the monster
+    // until the night sequence starts. When DayNightCycle fires
+    // OnNightStart (day 20 s + dusk 15 s after the core gate opens, or
+    // SkipToNight in tests), the real demon loads in the background; the
+    // capsule keeps playing the knock until the swap. On load failure the
+    // capsule stays for the night and a warning is logged — the monster
+    // is never missing.
+    private void StartHellDemonLoad()
+    {
+        if (hellDemonLoaded || hellDemonLoading) return;
+        if (monsterModel != null) return; // already loaded
+        hellDemonLoading = true;
+        StartCoroutine(LoadHellDemonForNight());
+    }
+
+    private System.Collections.IEnumerator LoadHellDemonForNight()
+    {
+        float t0 = Time.realtimeSinceStartup;
+        Debug.Log("[LoadTime] HellDemon night load started (capsule monster stays until the swap)");
+        // NOTE: deliberately NOT driven through SafeStep — SafeStep stops
+        // placing objects after FinishBuild, and the night load runs long
+        // after the build finished. LoadModel never throws by design, so
+        // the only failure path is a null monsterModel below.
+        try
+        {
+            yield return BuildMonsterModelAsync(true);
+        }
+        finally
+        {
+            hellDemonLoading = false;
+        }
+        if (monsterModel == null)
+        {
+            // Load failed / timed out — the capsule monster keeps the
+            // night. Never leave the monster missing.
+            Debug.LogWarning("[Village] HellDemon night load failed — capsule monster stays for the night");
+            yield break;
+        }
+        hellDemonLoaded = true;
+        Debug.Log("[LoadTime] HellDemon night load: " + (Time.realtimeSinceStartup - t0).ToString("F1") + "s");
+        // Swap the live monster reference. MonsterKnock.SwapMonster keeps
+        // the dynamic blocker in sync and, if the capsule is already out
+        // walking to the door, puts the demon at its exact spot so the
+        // knock continues from the same position. The swap normally lands
+        // inside the 6 s stage-1 wait (monster still hidden at the lair),
+        // so it is invisible.
+        Transform oldMonster = (monsterKnock != null) ? monsterKnock.monster : monster;
+        if (monsterKnock != null)
+        {
+            monsterKnock.SwapMonster(monsterModel.transform);
+            monster = monsterModel.transform;
+        }
+        else
+        {
+            // No knock wired (should not happen — SetupSystems wires it at
+            // the core gate): fall back to a plain transform swap.
+            if (monster != null)
+            {
+                monsterModel.transform.position = monster.position;
+                monsterModel.transform.rotation = monster.rotation;
+                monsterModel.SetActive(monster.gameObject.activeSelf);
+                monster = monsterModel.transform;
+            }
+        }
+        if (oldMonster != null && oldMonster.gameObject != null)
+        {
+            Object.Destroy(oldMonster.gameObject);
+        }
+    }
+
     // Runs the end-of-build wiring exactly once, with whatever loaded:
-    // DayNightCycle + GameManager + MonsterKnock + torch + UI fill-in,
-    // the final boot status (the "Building..." text must clear), the
-    // reflection probe, and the intro + camera check. Safe on a partial
-    // village: SetupSystems null-checks the player/door, and
-    // BuildMonster falls back to the capsule-man when the HellDemon
-    // never loaded.
+    // the final boot status, the reflection probe, and the [LoadTime]
+    // summary. PHASE 3: SetupSystems + SceneAmbience + the input gate +
+    // HUD + intro now run at the core gate (OpenCoreGate), NOT here —
+    // FinishBuild only signals FULL completion (ModelsLoaded). It still
+    // calls OpenCoreGate for the watchdog path, where the core group was
+    // cut short before the gate ever opened: the game must start with
+    // whatever loaded. Safe on a partial village: SetupSystems
+    // null-checks the player/door, and BuildMonster falls back to the
+    // capsule-man when the HellDemon never loaded.
     private bool buildFinished;
     private float buildStartTime;
     private void FinishBuild()
@@ -636,27 +942,15 @@ public class VillageBuilder : MonoBehaviour
         StartCoroutine(GltfModelLoader.ReapAbandoned());
         // Teardown guard: if the scene is going away, do not wire systems.
         if (villageRoot == null || gameObject == null || !gameObject.scene.isLoaded) return;
-        RunStep("SetupSystems", SetupSystems);
-        RunStep("SceneAmbience", SetupSceneAmbience);
-        // ROUND 4 (loading): the village is built — release the input
-        // gate and show the HUD. This runs for every exit (normal,
-        // deadline-skip, watchdog) because FinishBuild is the single
-        // funnel. The loading dim hides; the "N objects built" banner
-        // stays 5 s (ClearBootStatusAfter) as before.
-        GameObject player = GameObject.Find("Player");
-        PlayerController pc = (player != null) ? player.GetComponent<PlayerController>() : null;
-        if (pc != null) pc.inputEnabled = true;
-        // ROUND 5 (camera): the village is fully loaded now — refresh the
-        // camera's occluder list so late-loading structures (House_6, Dock)
-        // join the collision test before the player can drag the camera.
-        // The camera sat behind the loading screen until now, so the
-        // refresh costs nothing visible.
+        // PHASE 3: the core gate normally opened earlier (OpenCoreGate at
+        // core readiness). If the build was cut short before the core
+        // group finished, open it now with whatever loaded.
+        OpenCoreGate();
+        // PHASE 3: the camera occluders refresh a second time here — the
+        // streamed structures (temple, haveli, House_7+) arrived after
+        // the core gate, and the camera must not clip through them.
         CameraFollow follow = mainCam != null ? mainCam.GetComponent<CameraFollow>() : null;
         if (follow != null) follow.RefreshOccluders();
-        // ROUND 4 (loading fix): use the cached reference — Find() returns
-        // null for the inactive canvas, which silently left the HUD hidden.
-        if (mobileCanvas != null) mobileCanvas.SetActive(true);
-        if (loadingOverlay != null) loadingOverlay.SetActive(false);
         bool cutShort = GltfModelLoader.DeadlineReached;
         SetBootStatus("Village: " + CountVillageObjects() + " objects built"
             + (cutShort ? " — build timed out, started with what loaded" : "")
@@ -671,12 +965,14 @@ public class VillageBuilder : MonoBehaviour
         // One-time environment reflection for the village (URP fix):
         // render the reflection probe now that every model is loaded.
         SetupReflectionProbe();
-        StartCoroutine(IntroSequence());
-        StartCoroutine(VerifyCameraView());
         // Diagnostics for CI (emulator-play.sh greps this line).
         Debug.Log("[Village] BuildStats: time=" + (Time.realtimeSinceStartup - buildStartTime).ToString("F1")
             + "s models=" + GltfModelLoader.LoadTimings.Count + " cutShort=" + cutShort
             + " slowest=" + SlowestLoads(5));
+        // PHASE 3 — load-time summary (stable [LoadTime] prefix for CI
+        // greps): per-step durations + total to ModelsLoaded.
+        Debug.Log("[LoadTime] TOTAL to ModelsLoaded: " + (Time.realtimeSinceStartup - buildStartTime).ToString("F1")
+            + "s (steps: " + string.Join(", ", _loadStepTimes.ToArray()) + ")");
         if (cutShort)
         {
             Debug.LogWarning("[Village] Build cut short by the " + kBuildDeadlineSeconds
@@ -705,13 +1001,14 @@ public class VillageBuilder : MonoBehaviour
     // NOTE (ROUND 4 pop-in fix, 2026-11-09): do NOT add a
     // "if (buildFinished) return;" guard here. FinishBuild() sets
     // buildFinished=true FIRST and then wires the game through this very
-    // method (RunStep("SetupSystems", ...) / RunStep("SceneAmbience",
-    // ...)) — a guard here silently skips SetupSystems, so the game
-    // starts with no DayNightCycle, no GameManager and no monster knock
-    // (that is exactly what broke CI build 42602733035: FreezeFixTest +
-    // ScreenshotTest failed with "SetupSystems never ran"). The
-    // watchdog-tail closure lives in SafeStep + the yield-break checks
-    // between steps in BuildVillageAsync, which is where it belongs.
+    // method via OpenCoreGate() (RunStep("SetupSystems", ...) /
+    // RunStep("SceneAmbience", ...)) — a guard here silently skips
+    // SetupSystems, so the game starts with no DayNightCycle, no
+    // GameManager and no monster knock (that is exactly what broke CI
+    // build 42602733035: FreezeFixTest + ScreenshotTest failed with
+    // "SetupSystems never ran"). The watchdog-tail closure lives in
+    // SafeStep + the yield-break checks between steps in
+    // BuildVillageAsync, which is where it belongs.
     private void RunStep(string name, System.Action step)
     {
         try
@@ -4749,6 +5046,15 @@ public class VillageBuilder : MonoBehaviour
         moonGO = moon;
         moon.SetActive(false);
         moonGlow = MakeGlowQuad("MoonGlow", new Vector3(-24f, 28f, -36f), 34f, new Color(0.7f, 0.75f, 0.95f, 0.55f));
+        // PHASE 3: SetupSystems now runs at the core gate, before this moon
+        // exists — hand it to the live cycle now that it is built.
+        DayNightCycle cycle = GetComponent<DayNightCycle>();
+        if (cycle != null)
+        {
+            cycle.moonMaterial = moonMaterial;
+            cycle.moonObject = moonGO;
+            cycle.moonGlow = moonGlow;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -5637,6 +5943,8 @@ public class VillageBuilder : MonoBehaviour
         knock.player = (player != null) ? player.transform : null;
         knock.playerHouseCenter = new Vector3(-9f, 0f, 6f);
         monster = monsterGO.transform;
+        // PHASE 3: keep the knock machine for the HellDemon night-load swap.
+        monsterKnock = knock;
 
         // Game manager + mobile controls.
         GameManager gm = gameObject.AddComponent<GameManager>();
@@ -5672,7 +5980,7 @@ public class VillageBuilder : MonoBehaviour
         ui.gameManager = gm;
         gm.ui = ui;
 
-        cycle.OnNightStart = delegate { knock.BeginNight(); AudioManager.StartNightAmbience(); };
+        cycle.OnNightStart = delegate { knock.BeginNight(); AudioManager.StartNightAmbience(); StartHellDemonLoad(); };
         // AUDIT FIX 2026-11-08: dawn birds only on a real survival. The old
         // delegate played them unconditionally, so they also played over
         // the dawn-outside GameOver screen. (IsOver alone cannot guard
@@ -5683,17 +5991,19 @@ public class VillageBuilder : MonoBehaviour
 
     // Follow-up 2026-11-07: the REAL monster — HellDemon Reborn (73,844
     // tris, rigged, 7 animations, full PBR) replaces the black capsule-man.
-    // Loaded here during the village build so BuildMonster() (sync, called
-    // later during setup) can return it. Horned demon, not hooded — the
-    // user accepted that by downloading it.
-    private System.Collections.IEnumerator BuildMonsterModelAsync()
+    // PHASE 3: loaded when the night sequence starts (StartHellDemonLoad),
+    // NOT during the village build — 14 MB the player never sees before
+    // night. ignoreDeadline: the night load happens after the startup
+    // build, so the 240 s build deadline must not skip it (the 30 s
+    // per-load timeout in GltfModelLoader still bounds it).
+    private System.Collections.IEnumerator BuildMonsterModelAsync(bool ignoreDeadline = false)
     {
         GameObject demon = null;
         yield return GltfModelLoader.LoadModel(
             "helldemon_reborn_16_sr87.glb", villageRoot, "Monster",
             MonsterKnock.kLair, 0f, 2.3f,
             GltfModelLoader.NormalizeMode.ByHeight,
-            GltfModelLoader.ColliderMode.None, g => demon = g);
+            GltfModelLoader.ColliderMode.None, g => demon = g, respectDeadline: !ignoreDeadline);
         if (demon == null)
         {
             Debug.LogWarning("[Village] HellDemon failed to load — falling back to capsule monster");

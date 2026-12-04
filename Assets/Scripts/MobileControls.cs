@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -44,6 +45,11 @@ public class MobileControls : MonoBehaviour
     private Image actionButtonImage;
     private Camera mainCam;
     private bool lastActionPromptState;
+    // PHASE 3 (2026-12-04): cached per-call lookups. SetTorchState /
+    // SetLockState ran GetComponent<Image> on every call — the images
+    // are now cached at build time (see BuildUI).
+    private Image torchButtonImage;
+    private Image lockButtonImage;
 
     private static readonly Color kBtnColor = new Color(0.12f, 0.12f, 0.16f, 0.62f);
     private static readonly Color kBtnOnColor = new Color(0.85f, 0.55f, 0.15f, 0.85f);
@@ -62,6 +68,11 @@ public class MobileControls : MonoBehaviour
     private static Shader s_uiShader;
     private static Shader s_uiFontShader;
     private static Sprite s_whiteSprite;
+    // PHASE 3 (2026-12-04): ApplyUiMaterial creates one runtime Material
+    // per Graphic (~30 across the HUD + the VillageBuilder boot text).
+    // They were never destroyed — a leak on every scene load / restart.
+    // Every material created here is tracked and destroyed in OnDestroy.
+    private static readonly List<Material> s_createdMaterials = new List<Material>();
 
     public static Shader UiDefaultShader()
     {
@@ -114,7 +125,11 @@ public class MobileControls : MonoBehaviour
             Shader s = isText ? UiDefaultFontShader() : UiDefaultShader();
             if (s != null)
             {
-                g.material = new Material(s);
+                // PHASE 3: track the runtime material so OnDestroy can
+                // destroy it (was leaked — one per Graphic, ~30 total).
+                Material m = new Material(s);
+                g.material = m;
+                s_createdMaterials.Add(m);
             }
             if (!isText)
             {
@@ -134,6 +149,35 @@ public class MobileControls : MonoBehaviour
     void Awake()
     {
         BuildUI();
+    }
+
+    // PHASE 3 (2026-12-04): destroy the runtime materials ApplyUiMaterial
+    // created (HUD + boot text). Safe because this component lives as long
+    // as its scene: the boot text is destroyed at FinishBuild, and the HUD
+    // canvas is a child of this GameObject, so by the time OnDestroy runs
+    // no live Graphic still references these materials. The shared white
+    // 1x1 texture is destroyed too — WhiteSprite() recreates it on demand
+    // if a later scene rebuilds the UI.
+    void OnDestroy()
+    {
+        try
+        {
+            foreach (Material m in s_createdMaterials)
+            {
+                if (m != null) Destroy(m);
+            }
+            s_createdMaterials.Clear();
+            if (s_whiteSprite != null)
+            {
+                Texture tex = s_whiteSprite.texture;
+                if (tex != null) Destroy(tex);
+                s_whiteSprite = null;
+            }
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[MobileControls] OnDestroy cleanup failed: " + e.Message);
+        }
     }
 
     void Update()
@@ -309,7 +353,12 @@ public class MobileControls : MonoBehaviour
 
     public void SetTorchState(bool on)
     {
-        if (torchButton != null)
+        // PHASE 3: cached Image (was GetComponent<Image> per call).
+        if (torchButtonImage != null)
+        {
+            torchButtonImage.color = on ? kBtnOnColor : kBtnColor;
+        }
+        else if (torchButton != null)
         {
             torchButton.GetComponent<Image>().color = on ? kBtnOnColor : kBtnColor;
         }
@@ -317,7 +366,12 @@ public class MobileControls : MonoBehaviour
 
     public void SetLockState(bool locked)
     {
-        if (lockButton != null)
+        // PHASE 3: cached Image (was GetComponent<Image> per call).
+        if (lockButtonImage != null)
+        {
+            lockButtonImage.color = locked ? kBtnOnColor : kBtnColor;
+        }
+        else if (lockButton != null)
         {
             lockButton.GetComponent<Image>().color = locked ? kBtnOnColor : kBtnColor;
         }
@@ -498,10 +552,12 @@ public class MobileControls : MonoBehaviour
 
         torchButton = MakeIconButton(hudRoot, "TorchBtn", ControlIcons.IconKind.Flame,
             new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-54f, -32f), new Vector2(60f, 60f));
+        torchButtonImage = torchButton.GetComponent<Image>(); // PHASE 3: cached for SetTorchState
         torchButton.onClick.AddListener(delegate { AudioManager.PlayUIClick(); if (torch != null) torch.Toggle(); });
 
         lockButton = MakeIconButton(hudRoot, "LockBtn", ControlIcons.IconKind.Lock,
             new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-154f, -32f), new Vector2(60f, 60f));
+        lockButtonImage = lockButton.GetComponent<Image>(); // PHASE 3: cached for SetLockState
         lockButton.onClick.AddListener(delegate { AudioManager.PlayUIClick(); if (gameManager != null) gameManager.ToggleLock(); });
     }
 

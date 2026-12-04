@@ -200,10 +200,14 @@ public static class GltfModelLoader
 
     // Loads one model. onDone(holder) — holder is null on failure.
     // Never throws. The load is sequential per call; callers yield on it.
+    // respectDeadline (default true): false lets a post-build load run
+    // after the startup build deadline — used by the HellDemon night load
+    // (Phase 3), which happens during gameplay, after the build is done.
+    // The 30 s per-load timeout still bounds a deadline-ignoring load.
     public static IEnumerator LoadModel(
         string fileName, Transform parent, string goName, Vector3 pos, float yaw,
         float targetSize, NormalizeMode normMode, ColliderMode colMode,
-        System.Action<GameObject> onDone)
+        System.Action<GameObject> onDone, bool respectDeadline = true)
     {
         GameObject holder = new GameObject(goName);
         holder.transform.SetParent(parent, false);
@@ -212,7 +216,7 @@ public static class GltfModelLoader
 
         // Freeze fix: skip the load entirely once the build deadline has
         // passed — the game starts with whatever already loaded.
-        if (Time.realtimeSinceStartup > BuildDeadline)
+        if (respectDeadline && Time.realtimeSinceStartup > BuildDeadline)
         {
             DeadlineReached = true;
             Debug.LogWarning("[Gltf] Skipped (build deadline reached): " + fileName);
@@ -264,7 +268,7 @@ public static class GltfModelLoader
         // late-completing job writing into disposed state.
         while (!loadTask.IsCompleted)
         {
-            if (Time.realtimeSinceStartup > BuildDeadline)
+            if (respectDeadline && Time.realtimeSinceStartup > BuildDeadline)
             {
                 DeadlineReached = true;
                 Debug.LogWarning("[Gltf] Load abandoned at build deadline: " + fileName + " — skipping");
@@ -308,7 +312,7 @@ public static class GltfModelLoader
         float instStart = Time.realtimeSinceStartup;
         while (!instTask.IsCompleted)
         {
-            if (Time.realtimeSinceStartup > BuildDeadline)
+            if (respectDeadline && Time.realtimeSinceStartup > BuildDeadline)
             {
                 DeadlineReached = true;
                 Debug.LogWarning("[Gltf] Instantiate abandoned at build deadline: " + fileName + " — skipping");

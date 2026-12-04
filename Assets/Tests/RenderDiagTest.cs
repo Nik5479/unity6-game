@@ -33,6 +33,9 @@ public class RenderDiagTest
         }
         Debug.Log("[DIAG] Waited " + modelWait + "s for models; loaded="
             + (GameObject.Find("ModelsLoaded") != null));
+        // PHASE 3: log the total load time with the stable [LoadTime]
+        // prefix (same 150 s cap above — not loosened).
+        Debug.Log("[LoadTime] Total to ModelsLoaded: " + modelWait.ToString("F1") + "s");
 
         yield return new WaitForSeconds(1.5f);
 

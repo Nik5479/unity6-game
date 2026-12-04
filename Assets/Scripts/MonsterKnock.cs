@@ -104,6 +104,35 @@ public class MonsterKnock : MonoBehaviour
         }
     }
 
+    // PHASE 3 (2026-12-04) — HELLDEMON DEFERRAL. The real demon loads at
+    // night, after the capsule fallback has been the monster all day.
+    // Swap the live monster Transform to the loaded demon, keeping the
+    // dynamic blocker in sync: the capsule's blocker is unregistered
+    // (SyncMonsterBlocker re-registers the demon on the next Update if it
+    // is visible). If the capsule is already out walking to the door, the
+    // demon takes its exact position/rotation so the knock continues
+    // from the same spot instead of teleporting back to the lair. The
+    // caller destroys the old GameObject after this returns.
+    public void SwapMonster(Transform replacement)
+    {
+        if (replacement == null || monster == replacement) return;
+        Transform old = monster;
+        bool wasActive = old != null && old.gameObject.activeSelf;
+        Vector3 pos = (old != null) ? old.position : kLair;
+        Quaternion rot = (old != null) ? old.rotation : Quaternion.identity;
+        if (blockerRegistered && old != null)
+        {
+            VillageColliders.UnregisterDynamic(old);
+            blockerRegistered = false;
+        }
+        if (old != null) old.gameObject.SetActive(false);
+        monster = replacement;
+        monster.position = pos;
+        monster.rotation = rot;
+        monster.gameObject.SetActive(wasActive);
+        Debug.Log("[Monster] Swapped to " + replacement.name + " (wasActive=" + wasActive + ")");
+    }
+
     void Update()
     {
         // ROUND 6: keep my dynamic blocker in sync with visibility

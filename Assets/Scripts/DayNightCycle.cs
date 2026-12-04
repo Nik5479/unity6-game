@@ -51,6 +51,45 @@ public class DayNightCycle : MonoBehaviour
     private float nextProbe;
     private bool probeSet;
 
+    // PHASE 3 (2026-12-04, per-frame waste): change-gated writes. The
+    // phase methods run every frame with (mostly) constant values in the
+    // held day/night/dawn phases, so every RenderSettings / material /
+    // light write below is applied only when the value actually changed.
+    // NaN sentinels mean "nothing applied yet".
+    private float lastSunIntensity = float.NaN;
+    private Color lastSunColor;
+    private float lastSunElevation = float.NaN;
+    private bool hasLastSun;
+    private Light cachedSun; // if the sun ref is ever swapped, re-apply once
+    private Color lastSkyColor;
+    private Color lastFogColor;
+    private float lastFogDensity = float.NaN;
+    private Color lastAmbient;
+    private bool hasLastSky;
+    private bool lastFogEnabled;
+    private bool hasLastFog;
+    private CameraClearFlags lastClearFlags;
+    private bool hasLastClearFlags;
+    private float lastDayExposure = float.NaN;
+    private float lastNightExposure = float.NaN;
+    private float lastLampIntensity = float.NaN;
+    private bool lastLampGlowActive;
+    private bool hasLastLamp;
+    private float lastMoonK = float.NaN;
+    private bool lastMoonGlowActive;
+    private bool lastMoonObjectActive;
+    private bool hasLastMoon;
+    // Moon shader kind, evaluated ONCE per moonMaterial assignment
+    // (was a per-frame shader.name.Contains("Unlit") string check).
+    private Material cachedMoonMaterial;
+    private bool moonIsUnlit;
+
+    // Dawn colours (were per-frame `new Color(...)` in ApplyDawn).
+    private static readonly Color kDawnSun = new Color(0.8f, 0.82f, 0.85f);
+    private static readonly Color kDawnSky = new Color(0.45f, 0.48f, 0.55f);
+    private static readonly Color kDawnFog = new Color(0.4f, 0.42f, 0.48f);
+    private static readonly Color kDawnAmbient = new Color(0.35f, 0.36f, 0.4f);
+
     private static readonly Color kDaySky = new Color(0.53f, 0.81f, 0.98f);
     private static readonly Color kNightSky = new Color(0.02f, 0.03f, 0.07f);
     private static readonly Color kDaySun = new Color(1f, 0.95f, 0.84f);
@@ -247,9 +286,9 @@ public class DayNightCycle : MonoBehaviour
     private void ApplyDawn()
     {
         // Dim grey morning after the night.
-        SetSun(0.6f, new Color(0.8f, 0.82f, 0.85f), 30f);
+        SetSun(0.6f, kDawnSun, 30f);
         SetSunShadows(true);
-        SetSky(new Color(0.45f, 0.48f, 0.55f), new Color(0.4f, 0.42f, 0.48f), 0.008f, new Color(0.35f, 0.36f, 0.4f));
+        SetSky(kDawnSky, kDawnFog, 0.008f, kDawnAmbient);
         SetLamp(0f);
         SetMoon(0f);
     }
@@ -257,9 +296,21 @@ public class DayNightCycle : MonoBehaviour
     private void SetSun(float intensity, Color color, float elevationDeg)
     {
         if (sun == null) return;
+        if (sun != cachedSun)
+        {
+            cachedSun = sun;
+            hasLastSun = false; // new light — apply once even if values match the old one
+        }
+        // PHASE 3: skip the write (incl. the transform rotation) when
+        // nothing changed — day/night/dawn hold constant values.
+        if (hasLastSun && intensity == lastSunIntensity && color == lastSunColor && elevationDeg == lastSunElevation) return;
         sun.intensity = intensity;
         sun.color = color;
         sun.transform.rotation = Quaternion.Euler(elevationDeg, -30f, 0f);
+        lastSunIntensity = intensity;
+        lastSunColor = color;
+        lastSunElevation = elevationDeg;
+        hasLastSun = true;
     }
 
     // BHOOT GAON (Round 6, lag): no shadow pass at night. Guarded set
@@ -274,14 +325,44 @@ public class DayNightCycle : MonoBehaviour
 
     private void SetSky(Color sky, Color fog, float density, Color ambient)
     {
-        if (cam != null)
+        // PHASE 3: Camera.main was cached in Awake; re-resolve only if
+        // the cached camera was destroyed (e.g. scene reload). A new
+        // camera gets its background/clearFlags applied once.
+        if (cam == null)
         {
-            cam.backgroundColor = sky;
+            cam = Camera.main;
+            if (cam != null)
+            {
+                hasLastSky = false;
+                hasLastClearFlags = false;
+            }
         }
-        RenderSettings.fog = true;
-        RenderSettings.fogColor = fog;
-        RenderSettings.fogDensity = density;
-        RenderSettings.ambientLight = ambient;
+        // PHASE 3: RenderSettings / camera writes only when the values
+        // actually changed. In the held day/night/dawn phases the inputs
+        // are constant, so after the first frame this is a no-op; during
+        // dusk the blend still updates every frame, as before.
+        bool skyChanged = !hasLastSky || sky != lastSkyColor || fog != lastFogColor || density != lastFogDensity || ambient != lastAmbient;
+        if (skyChanged)
+        {
+            if (cam != null)
+            {
+                cam.backgroundColor = sky;
+            }
+            if (!hasLastFog || !lastFogEnabled)
+            {
+                RenderSettings.fog = true;
+                lastFogEnabled = true;
+                hasLastFog = true;
+            }
+            RenderSettings.fogColor = fog;
+            RenderSettings.fogDensity = density;
+            RenderSettings.ambientLight = ambient;
+            lastSkyColor = sky;
+            lastFogColor = fog;
+            lastFogDensity = density;
+            lastAmbient = ambient;
+            hasLastSky = true;
+        }
         // BHOOT GAON (Round 6, dark ground at night): URP lights
         // everything from the ambient probe, which stays black in a
         // scene that was never baked — the ground/characters/houses
@@ -306,18 +387,34 @@ public class DayNightCycle : MonoBehaviour
         if (dayish && daySkybox != null)
         {
             if (RenderSettings.skybox != daySkybox) RenderSettings.skybox = daySkybox;
-            if (cam != null) cam.clearFlags = CameraClearFlags.Skybox;
+            if (cam != null && (!hasLastClearFlags || lastClearFlags != CameraClearFlags.Skybox))
+            {
+                cam.clearFlags = CameraClearFlags.Skybox;
+                lastClearFlags = CameraClearFlags.Skybox;
+                hasLastClearFlags = true;
+            }
             if (daySkybox.HasProperty("_Exposure"))
-                daySkybox.SetFloat("_Exposure", Mathf.Lerp(0.5f, 1.25f, Mathf.InverseLerp(0.3f, 0.76f, skyLum)));
+            {
+                float exposure = Mathf.Lerp(0.5f, 1.25f, Mathf.InverseLerp(0.3f, 0.76f, skyLum));
+                if (exposure != lastDayExposure)
+                {
+                    daySkybox.SetFloat("_Exposure", exposure);
+                    lastDayExposure = exposure;
+                }
+            }
             return;
         }
         if (RenderSettings.skybox != nightSkybox && nightSkybox != null) RenderSettings.skybox = nightSkybox;
-        if (cam != null)
-            cam.clearFlags = (dayish && daySkybox == null) ? CameraClearFlags.SolidColor : CameraClearFlags.Skybox;
+        CameraClearFlags wantFlags = (dayish && daySkybox == null) ? CameraClearFlags.SolidColor : CameraClearFlags.Skybox;
+        if (cam != null && (!hasLastClearFlags || lastClearFlags != wantFlags))
+        {
+            cam.clearFlags = wantFlags;
+            lastClearFlags = wantFlags;
+            hasLastClearFlags = true;
+        }
         Material skybox = RenderSettings.skybox;
         if (skybox != null && skybox.HasProperty("_Exposure"))
         {
-            float lum = 0.2126f * sky.r + 0.7152f * sky.g + 0.0722f * sky.b;
             // PILOT ROUND 2: the moonless-HDRI night sky rendered pale
             // grey-white (sampled (200,200,200) in the CI night shot) —
             // the old 1.9 base exposure blew the night HDRI out. Now 0.8
@@ -326,7 +423,12 @@ public class DayNightCycle : MonoBehaviour
             // so this only touches dusk/night.)
             // ROUND 4: base 0.8 -> 1.0 so the HDRI stars read brighter
             // at night (still dark blue, not blown out).
-            skybox.SetFloat("_Exposure", 1.0f + Mathf.Clamp01(lum / 0.8f) * 1.1f);
+            float exposure = 1.0f + Mathf.Clamp01(skyLum / 0.8f) * 1.1f;
+            if (exposure != lastNightExposure)
+            {
+                skybox.SetFloat("_Exposure", exposure);
+                lastNightExposure = exposure;
+            }
         }
     }
 
@@ -334,39 +436,77 @@ public class DayNightCycle : MonoBehaviour
     {
         if (lampLight != null)
         {
-            lampLight.intensity = (flickerOverride >= 0f) ? flickerOverride : (1.4f * k);
+            float intensity = (flickerOverride >= 0f) ? flickerOverride : (1.4f * k);
+            // PHASE 3: the night flicker changes most frames (intended),
+            // but the held 0 / 1.4 values in day/dusk/dawn now skip the write.
+            if (intensity != lastLampIntensity)
+            {
+                lampLight.intensity = intensity;
+                lastLampIntensity = intensity;
+            }
         }
         if (lampGlow != null)
         {
-            lampGlow.SetActive(k > 0.05f);
+            bool active = k > 0.05f;
+            if (!hasLastLamp || active != lastLampGlowActive)
+            {
+                lampGlow.SetActive(active);
+                lastLampGlowActive = active;
+            }
         }
+        // Only mark "applied" if there was something to apply to — a
+        // lamp assigned later (Inspector ref filled at runtime) must
+        // still get its first write.
+        if (lampLight != null || lampGlow != null) hasLastLamp = true;
     }
 
     private void SetMoon(float k)
     {
         if (moonMaterial != null)
         {
-            // ROUND 4: brighter moon disc at night (emission 2.0/2.1,
-            // was 1.5/1.6) so it reads as the big full moon in the
-            // reference, not a dim ball.
-            moonMaterial.SetColor("_EmissionColor", new Color(0.5f + 2.0f * k, 0.5f + 2.0f * k, 0.55f + 2.1f * k));
-            // Fix pass: the moon is URP/Unlit now (the Lit+emission-map
-            // disc rendered dark). Unlit brightness is the base colour.
-            if (moonMaterial.shader != null && moonMaterial.shader.name.Contains("Unlit"))
+            // PHASE 3: shader kind evaluated ONCE per material assignment
+            // — the old code ran shader.name.Contains("Unlit") (string
+            // alloc + compare) every frame. If the Inspector reference is
+            // swapped at runtime the check re-runs for the new material.
+            if (moonMaterial != cachedMoonMaterial)
             {
-                float b = 0.3f + 0.7f * k;
-                moonMaterial.color = new Color(b, b, b);
+                cachedMoonMaterial = moonMaterial;
+                moonIsUnlit = moonMaterial.shader != null && moonMaterial.shader.name.Contains("Unlit");
+            }
+            // PHASE 3: material writes only when k changed — in the held
+            // night phase k is a constant 1, in day a constant 0.
+            if (!hasLastMoon || k != lastMoonK)
+            {
+                // ROUND 4: brighter moon disc at night (emission 2.0/2.1,
+                // was 1.5/1.6) so it reads as the big full moon in the
+                // reference, not a dim ball.
+                moonMaterial.SetColor("_EmissionColor", new Color(0.5f + 2.0f * k, 0.5f + 2.0f * k, 0.55f + 2.1f * k));
+                // Fix pass: the moon is URP/Unlit now (the Lit+emission-map
+                // disc rendered dark). Unlit brightness is the base colour.
+                if (moonIsUnlit)
+                {
+                    float b = 0.3f + 0.7f * k;
+                    moonMaterial.color = new Color(b, b, b);
+                }
             }
         }
-        if (moonGlow != null)
+        bool active = k > 0.05f;
+        if (moonGlow != null && (!hasLastMoon || active != lastMoonGlowActive))
         {
-            moonGlow.SetActive(k > 0.05f);
+            moonGlow.SetActive(active);
+            lastMoonGlowActive = active;
         }
         // OVERNIGHT R1: hide the disc itself by day — dimming its
         // colour to 0.3 grey still left a visible pale disc in the sky.
-        if (moonObject != null)
+        if (moonObject != null && (!hasLastMoon || active != lastMoonObjectActive))
         {
-            moonObject.SetActive(k > 0.05f);
+            moonObject.SetActive(active);
+            lastMoonObjectActive = active;
+        }
+        if (moonMaterial != null || moonGlow != null || moonObject != null)
+        {
+            lastMoonK = k;
+            hasLastMoon = true;
         }
     }
 }
