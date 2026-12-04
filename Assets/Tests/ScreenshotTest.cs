@@ -735,48 +735,45 @@ public class ScreenshotTest
         Assert.IsTrue(File.Exists(shot19), "Screenshot 19 file missing: " + shot19);
         // Shot 21: hero scale beside House_7 — Nilesh standing next to
         // the new west house so the house height reads against him.
-        // GRAPHICS ROUND FIXUP (2026-12-04): the Round 1 pose shot from
-        // INSIDE the player hut, and the first graphics-round pose shot
-        // from INSIDE the jungle canopy — the camera (-26,2.5,7.75) sat
-        // 5.15 m from the ring-1 trunk (-21,9), inside its mango_far
-        // canopy (radius 5.42 m at x1.14 clone scale), so giant leaves
-        // filled the frame. House_7 is caged at ground level: the 6 m
-        // clinic stands 0.55 m off its south wall to the south-east,
-        // House_5 stands 0.15 m off its north wall, the player hut
-        // 1.85 m off its east wall, and the mango ring's leaf cards
-        // (measured from mango_tree_far.glb: canopy radius 4.28-5.42 m,
-        // leafy from y=0 up) cover its whole west side. There is NO
-        // clean eye-level west/north/east shot. The only verified-clear
-        // vantage is the SOUTH face from the 0.5-1.2 m slot between the
-        // clinic's west wall (x=-15.5) and the ring canopy (east edge
-        // x~-15.6): Nilesh stands 0.9 m off House_7's south wall
-        // (-16,4.8, facing south toward the camera), camera at
-        // (-15.8,2.0,0.2) looking north at the house centre. Ray-cast
-        // against the REAL mango_far triangles (all west ring clones
-        // with exact scale/yaw) + hero mango + clinic/houses: the
-        // player is 7/7 clear, the south face 28/32 clear — only the
-        // top-west corner (x -19.4..-18.2, y>=2.5) has leaf intrusion
-        // from the (-21,4) mango clone, i.e. the jungle frames the
-        // roof's west end. Scale is near-undistorted (player 5.0 m
-        // from the camera, wall 5.5 m). A camera 0.7 m further south
-        // (z=-0.5) is 47/47 blocked by the hero mango at (-18,-5) —
-        // do NOT move it south. The player is teleported back to the
-        // recorded spawn pose by the block below (before the dusk/night
-        // shots), so this move does not leak into the rest of the test.
-        player.transform.position = new Vector3(-16f, 0.5f, 4.8f);
-        player.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
-        cam.transform.position = new Vector3(-15.8f, 2f, 0.2f);
-        cam.transform.LookAt(new Vector3(-17.25f, 2f, 7.75f));
-        // FOV 50 (not the default 60): the camera sits in a 0.7 m gap
-        // between House_8's east wall (x=-16.2) and the clinic's west
-        // face (x=-15.5), so at the default FOV both walls fill the
-        // frame edges and the house+hero read small. A narrower FOV
-        // crops the near walls out and puts Nilesh (~40% of frame
-        // height) and the full house (~59% wide, ~80% tall) large in
-        // frame — and it compresses perspective, which HELPS the scale
-        // proof (player 5.0 m from the camera, wall 5.5 m). The FOV is
-        // restored right after the render so the dusk/night shots keep
-        // the default framing.
+        // GRAPHICS ROUND FIXUP 4 (2026-12-04): the south-slot pose
+        // (player (-16,4.8), camera (-15.8,2,0.2), FOV 50) ran THREE
+        // times (runs 47334059049, 47338144880) and House_7 NEVER
+        // appeared in the frame — angular-size proof: a 4 m wall 5.5 m
+        // from the camera MUST span ~80% of the frame height at FOV 50,
+        // but the building in the frame spans ~40% and sits ~12 m away,
+        // i.e. it is House_5 (same E-model, at (-13,13)), NOT House_7.
+        // The CI log PROVES House_7 loaded in the ScreenshotTest build
+        // ("Loaded: ... as House_7", validator SCALE fp=4.48x4.11), so
+        // the house exists but does not render from the south slot —
+        // the south face is caged by the (-21,4) mango clone's leaf
+        // cards (canopy radius up to 5.42 m, leafy from y=0) and the
+        // House_8/clinic walls. Do NOT re-shoot from the south.
+        // EAST VANTAGE instead: House_7's east face (x=-15.01) is open
+        // — the player hut stands 1.85 m off it, but a SOUTH-EAST
+        // diagonal camera clears the hut: camera (-6,2,12) to the
+        // player (-13.5,7.75) passes 1.1 m SOUTH of the hut's south
+        // wall (z=9), and to the house's east face 1.6 m south of it;
+        // the haystacks (1.5,13.5) are 7.5 m east of the camera, the
+        // clinic (-13.5,-2) is north of the view, and no mango clone
+        // sits between the camera and the house (ring is at |20|).
+        // Nilesh stands in the 2.5 m gap between House_7's east wall
+        // and the hut's west wall, facing the camera (yaw 60). Player
+        // 8.6 m from the camera (~23% of frame), house east face ~10 m
+        // (~45% of frame, full 4 m height in frame). FOV 50 kept.
+        // The player is teleported back to the recorded spawn pose by
+        // the block below (before the dusk/night shots), so this move
+        // does not leak into the rest of the test.
+        player.transform.position = new Vector3(-13.5f, 0.5f, 7.75f);
+        player.transform.rotation = Quaternion.Euler(0f, 60f, 0f);
+        cam.transform.position = new Vector3(-6f, 2f, 12f);
+        cam.transform.LookAt(new Vector3(-14f, 2f, 7.75f));
+        // FOV 50 (not the default 60): at 8.6 m the player and the
+        // house both read large without the frame edges pulling in the
+        // player hut's roof (north edge) or the haystacks (east edge).
+        // A narrower FOV also compresses perspective, which HELPS the
+        // scale proof (player 8.6 m from the camera, house east face
+        // ~10 m). The FOV is restored right after the render so the
+        // dusk/night shots keep the default framing.
         float savedFov = cam.fieldOfView;
         cam.fieldOfView = 50f;
         yield return null;
