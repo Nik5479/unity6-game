@@ -111,7 +111,19 @@ public class SizeCheckTest
         // non-occluders.
         System.Collections.Generic.List<Bounds> buildings = new System.Collections.Generic.List<Bounds>();
         System.Collections.Generic.List<string> buildingNames = new System.Collections.Generic.List<string>();
+        // PHASE 7 (2026-12-05): the six expansion houses are occluders
+        // now - the pre-expansion list let the mango side-0 view ray
+        // pass straight through House_9 (-8.5,-0.55) and fill the frame
+        // with its roof (Phase 6). House_13 is gated off
+        // (GameObject.Find returns null, skipped below) - harmless.
+        // NOTE: this moves the currently-good House_5 side-1 pose -
+        // its camera sits 0.16 m from House_8's wall, inside the 0.3 m
+        // pad - so House_5 will pick a different side in CI. That is
+        // the fix working (the old pose was only "good" because
+        // House_8 was not an occluder); the new House_5 shot must
+        // still be checked clear in the CI photos.
         string[] buildingNameList = { "House_Player", "House_2", "House_3", "House_4", "House_5", "House_6",
+            "House_7", "House_8", "House_9", "House_10", "House_12", "House_13",
             "Temple", "Haveli", "School", "Clinic" };
         foreach (string n in buildingNameList)
         {
@@ -166,6 +178,60 @@ public class SizeCheckTest
             Vector3 camPos = Vector3.zero;
             Vector3 lookTarget = Vector3.zero;
             int usedSide = -1;
+            // PHASE 7 (2026-12-05) - MANGO-ONLY grid search. The mango
+            // is hemmed in on all four sides (House_9 E / School S /
+            // ring crown W / House_8 N) and the generic 4-side search
+            // found nothing clear in Phase 6 - it fell back to the
+            // centre side and shot House_9's roof. The generic search
+            // below is SKIPPED for the mango (usedSide >= 0 makes its
+            // loop and its fallback both no-ops): instead, 8 bearings
+            // from the centre side in 45 deg steps, player 3.5 m from
+            // the trunk, camera 4.0 m behind the player on the same
+            // bearing; first pose passing the SAME PoseClear gates
+            // (updated building list + canopy spheres) wins. If the
+            // 3.5 m round finds nothing, the same 8 bearings at 5.5 m.
+            // If NOTHING passes, FAIL LOUDLY - never fall back to the
+            // centre side (the old fallback produced the House_9-roof
+            // photo). Assumes the ring-1 mango clone at (-21,-6)
+            // (canopy radius 7.02 m, engulfing the hero mango) is
+            // skipped in VillageBuilder by the coordinator - if it is
+            // still there, every bearing's view ray hits its sphere
+            // and this assert fires, which is the correct signal.
+            if (lm.slug == "mango")
+            {
+                float[] mangoStandoffs = new float[] { 3.5f, 5.5f };
+                for (int ms = 0; ms < mangoStandoffs.Length && usedSide < 0; ms++)
+                {
+                    for (int mb = 0; mb < 8 && usedSide < 0; mb++)
+                    {
+                        Vector3 dir = Quaternion.Euler(0f, mb * 45f, 0f) * toCentre;
+                        dir.y = 0f;
+                        dir.Normalize();
+                        Vector3 pp = b.center + dir * mangoStandoffs[ms];
+                        pp.y = 0.5f;
+                        Vector3 cp = pp + dir * 4.0f + new Vector3(0f, 1.7f, 0f);
+                        Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
+                        Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
+                        Vector3 lt = (chest + objPoint) * 0.5f;
+                        if (!PoseClear(pp, cp, lt, lm.goName, buildings, buildingNames, canopies))
+                        {
+                            Debug.Log("[SizeCheck] mango bearing " + (mb * 45) + " deg standoff "
+                                + mangoStandoffs[ms].ToString("F1") + " m rejected (see rejection line above)");
+                            continue;
+                        }
+                        playerPos = pp;
+                        camPos = cp;
+                        lookTarget = lt;
+                        usedSide = mb;
+                        Debug.Log("[SizeCheck] Tree_Mango mango pose bearing " + (mb * 45) + " deg standoff "
+                            + mangoStandoffs[ms].ToString("F1") + " m player=" + pp + " cam=" + cp);
+                    }
+                }
+                if (usedSide < 0)
+                {
+                    Assert.Fail("mango: no clear pose from 8 bearings x 2 standoffs - see rejection lines above");
+                }
+            }
             // PHASE 5 (2026-12-04) — banyan sun-side: the hero banyan's
             // canopy reads BLACK from the village-centre (SW) side
             // because the day sun sits ENE/N (DayNightCycle.SetSun:

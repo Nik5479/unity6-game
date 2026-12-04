@@ -3644,13 +3644,20 @@ public class VillageBuilder : MonoBehaviour
         // the corner ray's closest approach (4.72 m) is inside it at
         // every standoff. Skip it too; the west camera at camDist 4.2
         // then clears ring 2 (6.76 m > 5.87 m) and the shot is taken.
+        // PHASE 7 (2026-12-05, size-mango): the (-21,-6) ring-1 mango
+        // ALSO goes — its LIVE canopy radius is 7.02 m (Phase 6 CI log)
+        // and its sphere ENGULFS the hero mango at (-18,-5): the trunks
+        // are 3.16 m apart, so the two crowns interpenetrate and no
+        // camera pose can ever photograph the mango while it stands
+        // (every view ray ends inside the sphere). The hero mango IS
+        // the west tree there; the ring clone duplicates it 3 m away.
         Vector3[] keepOut = new Vector3[]
         {
             new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f),
             new Vector3(-21f, 0f, 9f), new Vector3(-21f, 0f, 4f), new Vector3(-21f, 0f, -1f),
-            new Vector3(-21f, 0f, 14f),
+            new Vector3(-21f, 0f, 14f), new Vector3(-21f, 0f, -6f),
         };
-        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f };
+        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
         for (int k = 0; k < keepOut.Length; k++)
         {
             float dx = pos.x - keepOut[k].x, dz = pos.z - keepOut[k].z;
@@ -6123,6 +6130,16 @@ public class VillageBuilder : MonoBehaviour
         gm.npcMeeraPos = meeraPos;
         gm.npcPujariPos = pujariPos;
 
+        // PHASE 7: story mission chain + dialogue (same GameObject as
+        // the GameManager, so the systems live and die together).
+        MissionManager missions = gameObject.AddComponent<MissionManager>();
+        DialogueManager dialogue = gameObject.AddComponent<DialogueManager>();
+        gm.missions = missions;
+        gm.dialogue = dialogue;
+        missions.gameManager = gm;
+        missions.dialogue = dialogue;
+        dialogue.gameManager = gm;
+
         // Mobile controls (created early in Awake by SetupCameraAndUIEarly
         // — only fill in the parts that need the built village here, never
         // create a second copy).
@@ -6136,13 +6153,17 @@ public class VillageBuilder : MonoBehaviour
         ui.gameManager = gm;
         gm.ui = ui;
 
-        cycle.OnNightStart = delegate { knock.BeginNight(); AudioManager.StartNightAmbience(); StartHellDemonLoad(); };
+        cycle.OnNightStart = delegate { knock.BeginNight(); AudioManager.StartNightAmbience(); StartHellDemonLoad(); if (missions != null) missions.OnNightStart(); };
+        // PHASE 7: dusk starts the lock-in mission.
+        cycle.OnDusk = delegate { if (missions != null) missions.OnDusk(); };
         // AUDIT FIX 2026-11-08: dawn birds only on a real survival. The old
         // delegate played them unconditionally, so they also played over
         // the dawn-outside GameOver screen. (IsOver alone cannot guard
         // this — Survived() sets it on a win too — so the check is the
         // same inside-house condition Survived() uses.)
-        cycle.OnDawn = delegate { gm.Survived(); AudioManager.StopNightAmbience(); if (gm.player != null && GameManager.IsInsidePlayerHouse(gm.player.transform.position)) AudioManager.PlayDawnRelief(); };
+        // PHASE 7: missions.OnDawn() runs BEFORE gm.Survived() — the
+        // survive mission completes at dawn, then the ending is shown.
+        cycle.OnDawn = delegate { if (missions != null) missions.OnDawn(); gm.Survived(); AudioManager.StopNightAmbience(); if (gm.player != null && GameManager.IsInsidePlayerHouse(gm.player.transform.position)) AudioManager.PlayDawnRelief(); };
     }
 
     // Follow-up 2026-11-07: the REAL monster — HellDemon Reborn (73,844
@@ -6410,10 +6431,15 @@ public class VillageBuilder : MonoBehaviour
         yield return new WaitForSeconds(0.8f);
         GameManager gm = GetComponent<GameManager>();
         if (gm == null) yield break;
-        gm.ShowSubtitle("Bhairavpur... ye gaon shaam hote hi darwaza band kar leta hai.", 4f);
+        // PHASE 7: the mission chain starts with the intro, so the M1
+        // objective shows while the intro lines play.
+        if (gm.missions != null) gm.missions.StartMissions();
+        gm.ShowSubtitle("Parivaar ki chitthi ne Nilesh ko Bhairavpur bula liya.", 4f);
         yield return new WaitForSeconds(4.2f);
-        gm.ShowSubtitle("Raat me koi bhi darwaza khatkhataye to kholna mat, awaaz chahe kisi apne ki hi kyun na ho!", 4f);
+        gm.ShowSubtitle("Gaadi kharab ho gayi... network bhi nahi hai.", 4f);
         yield return new WaitForSeconds(4.2f);
-        gm.SetObjective("Din: Kuaan ke paas se khana uthao, phir ghar ke andar jao.");
+        gm.ShowSubtitle("Shaam hote hi gaon darwaze band kar leta hai.", 4f);
+        yield return new WaitForSeconds(4.2f);
+        gm.ShowSubtitle("Mukhiya se milo — chowk ke paas, haveli ki taraf.", 4f);
     }
 }

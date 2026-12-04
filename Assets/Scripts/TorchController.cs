@@ -10,10 +10,18 @@ public class TorchController : MonoBehaviour
 {
     public bool IsOn { get; private set; }
 
+    // PHASE 7: torch battery (percent). Starts full; a Battery pickup
+    // recharges it (GameManager.OnPickupCollected). Drain is 1.0/s
+    // while the torch is on.
+    public float BatteryLevel { get; private set; }
+    public float MaxBattery { get { return 100f; } }
+    private bool lowWarned;
+
     private Light torch;
 
     void Awake()
     {
+        BatteryLevel = MaxBattery;
         Camera cam = Camera.main;
         if (cam == null) return;
         GameObject go = new GameObject("TorchLight");
@@ -34,11 +42,61 @@ public class TorchController : MonoBehaviour
         {
             Toggle();
         }
+        // PHASE 7: battery drain — 1.0/s while the torch is on. At 0 the
+        // torch switches itself off; the low warning fires once per charge.
+        if (IsOn)
+        {
+            BatteryLevel -= Time.deltaTime * 1f;
+            if (BatteryLevel <= 25f && !lowWarned)
+            {
+                lowWarned = true;
+                if (GameManager.Instance != null)
+                {
+                    GameManager.Instance.ShowSubtitle("Torch ki battery kam ho rahi hai.", 3f);
+                }
+            }
+            if (BatteryLevel <= 0f)
+            {
+                BatteryLevel = 0f;
+                SetOn(false);
+                if (GameManager.Instance != null)
+                {
+                    GameManager.Instance.ShowSubtitle("Torch ki battery khatam ho gayi! Battery dhoondo.", 3f);
+                }
+            }
+        }
     }
 
     public void Toggle()
     {
-        IsOn = !IsOn;
+        // Dead battery: refuse to switch on (and say why).
+        if (!IsOn && BatteryLevel <= 0.1f)
+        {
+            if (GameManager.Instance != null)
+            {
+                GameManager.Instance.ShowSubtitle("Torch ki battery khatam hai — pehle Battery uthao.", 3f);
+            }
+            return;
+        }
+        SetOn(!IsOn);
+    }
+
+    public void AddBattery(float amount)
+    {
+        BatteryLevel = Mathf.Clamp(BatteryLevel + amount, 0f, MaxBattery);
+        if (BatteryLevel > 25f) lowWarned = false;
+    }
+
+    // Test / save hook: set the level directly (clamped 0..Max).
+    public void SetBatteryLevel(float v)
+    {
+        BatteryLevel = Mathf.Clamp(v, 0f, MaxBattery);
+        if (BatteryLevel > 25f) lowWarned = false;
+    }
+
+    private void SetOn(bool on)
+    {
+        IsOn = on;
         if (torch != null)
         {
             torch.intensity = IsOn ? 3.2f : 0f;

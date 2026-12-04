@@ -50,6 +50,14 @@ public class MobileControls : MonoBehaviour
     // are now cached at build time (see BuildUI).
     private Image torchButtonImage;
     private Image lockButtonImage;
+    // PHASE 7: dialogue choice buttons (built in BuildUI, hidden until
+    // a binary choice is showing).
+    private Button choiceButtonA;
+    private Button choiceButtonB;
+    private Text choiceLabelA;
+    private Text choiceLabelB;
+    private System.Action<int> choiceCallback;
+    public bool IsDialogueChoiceActive { get; private set; }
 
     private static readonly Color kBtnColor = new Color(0.12f, 0.12f, 0.16f, 0.62f);
     private static readonly Color kBtnOnColor = new Color(0.85f, 0.55f, 0.15f, 0.85f);
@@ -221,6 +229,12 @@ public class MobileControls : MonoBehaviour
         {
             gameManager.ToggleLock();
         }
+        // PHASE 7: dialogue choice keys — 1 = first option, 2 = second.
+        if (IsDialogueChoiceActive)
+        {
+            if (Input.GetKeyDown(KeyCode.Alpha1)) ChoicePicked(0);
+            else if (Input.GetKeyDown(KeyCode.Alpha2)) ChoicePicked(1);
+        }
         // ROUND 4 DOOR: proximity prompt for the house door.
         UpdateDoorPrompt();
     }
@@ -323,6 +337,48 @@ public class MobileControls : MonoBehaviour
         subtitleText.text = text;
         subtitleUntil = Time.time + duration;
         if (subtitleGroup != null) subtitleGroup.alpha = 1f;
+    }
+
+    // PHASE 7: force-replace the subtitle immediately and clear any
+    // queued line — dialogue lines must never wait behind a monster
+    // subtitle. Used by DialogueManager (and to hide a line at once).
+    public void ShowSubtitleNow(string text, float duration)
+    {
+        if (subtitleText == null) return;
+        subtitleQueued = null;
+        subtitleText.text = text;
+        subtitleUntil = Time.time + duration;
+        if (subtitleGroup != null) subtitleGroup.alpha = 1f;
+    }
+
+    // PHASE 7: dialogue choice UI. Shows the two option buttons with
+    // the given labels; tapping one (or pressing 1 / 2) hides the UI
+    // and fires the callback with 0 / 1.
+    public void ShowDialogueChoice(string a, string b, System.Action<int> onChoice)
+    {
+        choiceCallback = onChoice;
+        if (choiceLabelA != null) choiceLabelA.text = a;
+        if (choiceLabelB != null) choiceLabelB.text = b;
+        if (choiceButtonA != null) choiceButtonA.gameObject.SetActive(true);
+        if (choiceButtonB != null) choiceButtonB.gameObject.SetActive(true);
+        IsDialogueChoiceActive = true;
+    }
+
+    public void HideDialogueChoice()
+    {
+        if (choiceButtonA != null) choiceButtonA.gameObject.SetActive(false);
+        if (choiceButtonB != null) choiceButtonB.gameObject.SetActive(false);
+        choiceCallback = null;
+        IsDialogueChoiceActive = false;
+    }
+
+    private void ChoicePicked(int index)
+    {
+        // Capture the callback BEFORE hiding (HideDialogueChoice clears it).
+        System.Action<int> cb = choiceCallback;
+        AudioManager.PlayUIClick();
+        HideDialogueChoice();
+        if (cb != null) cb(index);
     }
 
     public void SetObjective(string text)
@@ -559,6 +615,23 @@ public class MobileControls : MonoBehaviour
             new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-154f, -32f), new Vector2(60f, 60f));
         lockButtonImage = lockButton.GetComponent<Image>(); // PHASE 3: cached for SetLockState
         lockButton.onClick.AddListener(delegate { AudioManager.PlayUIClick(); if (gameManager != null) gameManager.ToggleLock(); });
+
+        // PHASE 7: dialogue choice buttons (hidden until a binary choice).
+        // Bottom-centre above the subtitle: the subtitle top sits at
+        // y=210+70=280 in the 720 reference space, so the buttons sit at
+        // y=300 — two 280x64 buttons side by side, Roman Hinglish
+        // labels, font 24. Labels are set by ShowDialogueChoice.
+        choiceButtonA = MakeButton(hudRoot, "ChoiceA", "",
+            new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-150f, 300f), new Vector2(280f, 64f), 24);
+        choiceLabelA = choiceButtonA.transform.Find("Label").GetComponent<Text>();
+        choiceButtonA.onClick.AddListener(delegate { ChoicePicked(0); });
+        choiceButtonA.gameObject.SetActive(false);
+
+        choiceButtonB = MakeButton(hudRoot, "ChoiceB", "",
+            new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(150f, 300f), new Vector2(280f, 64f), 24);
+        choiceLabelB = choiceButtonB.transform.Find("Label").GetComponent<Text>();
+        choiceButtonB.onClick.AddListener(delegate { ChoicePicked(1); });
+        choiceButtonB.gameObject.SetActive(false);
     }
 
     // One joystick direction triangle (decorative — never eats touches).

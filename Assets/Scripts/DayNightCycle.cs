@@ -31,20 +31,26 @@ public class DayNightCycle : MonoBehaviour
     // and dusk is long (15 s) so the orange stage reads on screen.
     // Night still starts ~35 s in — the day objective (well pickup)
     // has time, and the monster still activates at night.
-    public float dayLength = 20f;
-    public float duskLength = 15f;
+    // PHASE 7: the story needs a real day to do its missions in — day
+    // is now 120 s, dusk 20 s, so night starts ~140 s after the core
+    // gate opens. Night length is unchanged (75 s).
+    public float dayLength = 120f;
+    public float duskLength = 20f;
     public float nightLength = 75f;
 
     public bool IsNight { get; private set; }
 
     public System.Action OnNightStart;
     public System.Action OnDawn;
+    // PHASE 7: fired once on the day -> dusk transition (phase 0 -> 1).
+    public System.Action OnDusk;
 
     private Camera cam;
     private float t;
     private int phase; // 0 day, 1 dusk, 2 night, 3 dawn (held)
     private bool nightFired;
     private bool dawnFired;
+    private bool duskFired;
     private float lampFlickerT;
     // BHOOT GAON (Round 6, dark ground at night): the ambient-probe
     // push timer (see SetSky).
@@ -158,6 +164,12 @@ public class DayNightCycle : MonoBehaviour
             {
                 phase = 1;
                 t = 0f;
+                // PHASE 7: dusk starts — the lock-in mission goes live.
+                if (!duskFired)
+                {
+                    duskFired = true;
+                    if (OnDusk != null) OnDusk();
+                }
             }
         }
         else if (phase == 1)

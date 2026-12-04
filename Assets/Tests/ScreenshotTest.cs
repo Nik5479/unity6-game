@@ -560,36 +560,83 @@ public class ScreenshotTest
         // shot 12 (Round 7's floating-player fix — feet planted), and
         // a separate settle would let a wandering-animal blocker drift
         // away and unblock him before the hold.
+        // PHASE 7 (2026-12-05) - BLOCKED-HOLD HARDENING. Phase 6 run
+        // 47422682856 attempt 1: the blocked hold moved 0.118 m vs
+        // 0.000 m on the identical re-run - one frame of creep, the
+        // drive ended ~7 cm short of the re-run's spot. Hypothesis:
+        // the drive's "still" detection (per-frame movement < 0.02 m)
+        // is loose enough that a slow slide counts as stopped, so the
+        // hold starts from a not-fully-blocked state. Hardened, NOT
+        // loosened: (a) the still threshold is now 0.005 m per frame;
+        // (b) after the drive ends, a 0.25 s PRE-HOLD PROBE holds the
+        // same stick input and requires total movement < 0.01 m - if
+        // it moves more, the "blocked" state was transient and the
+        // drive re-runs (up to 3 attempts total); a probe that still
+        // moves after 3 attempts FAILS with the measured numbers (a
+        // real bug, not a flake). The 1.5 s hold and the 0.1 m bar
+        // below are UNCHANGED.
         Vector3 driveStart = player.transform.position;
         Vector3 lastMovedPos = driveStart;
         float stillShot = 0f;
         float driveShot = 0f;
         bool underwayShot = false;
         bool blockedShot = false;
-        while (driveShot < 6.0f)
+        bool probePassed = false;
+        float probeMoved = 0f;
+        for (int driveAttempt = 1; driveAttempt <= 3; driveAttempt++)
         {
-            moveShot.SetValue(pcShot, new Vector2(hShot, vShot));
-            yield return null;
-            driveShot += Time.deltaTime;
-            Vector3 nowShot = player.transform.position;
-            if (!underwayShot && new Vector2(nowShot.x - driveStart.x, nowShot.z - driveStart.z).magnitude > 0.5f)
-                underwayShot = true;
-            if (underwayShot)
+            driveStart = player.transform.position;
+            lastMovedPos = driveStart;
+            stillShot = 0f;
+            driveShot = 0f;
+            // NOTE: underwayShot is NOT reset here - it was proven by
+            // attempt 1 (the player drove > 0.5 m to reach the blocker)
+            // and a re-drive starts already at the blocker, so it can
+            // never move 0.5 m again. Resetting it would turn a caught
+            // transient block into a false "Drive made no progress"
+            // failure. blockedShot / stillShot ARE per-attempt.
+            blockedShot = false;
+            while (driveShot < 6.0f)
             {
-                if (new Vector2(nowShot.x - lastMovedPos.x, nowShot.z - lastMovedPos.z).magnitude > 0.02f)
+                moveShot.SetValue(pcShot, new Vector2(hShot, vShot));
+                yield return null;
+                driveShot += Time.deltaTime;
+                Vector3 nowShot = player.transform.position;
+                if (!underwayShot && new Vector2(nowShot.x - driveStart.x, nowShot.z - driveStart.z).magnitude > 0.5f)
+                    underwayShot = true;
+                if (underwayShot)
                 {
-                    lastMovedPos = nowShot;
-                    stillShot = 0f;
-                }
-                else
-                {
-                    stillShot += Time.deltaTime;
-                    if (stillShot >= 0.5f) { blockedShot = true; break; }
+                    if (new Vector2(nowShot.x - lastMovedPos.x, nowShot.z - lastMovedPos.z).magnitude > 0.005f)
+                    {
+                        lastMovedPos = nowShot;
+                        stillShot = 0f;
+                    }
+                    else
+                    {
+                        stillShot += Time.deltaTime;
+                        if (stillShot >= 0.5f) { blockedShot = true; break; }
+                    }
                 }
             }
+            moveShot.SetValue(pcShot, Vector2.zero);
+            Debug.Log("[Test] Drive-until-blocked: ended at " + player.transform.position + " after " + driveShot.ToString("F1") + " s, underway=" + underwayShot + " blocked=" + blockedShot + " (attempt " + driveAttempt + " of 3)");
+            if (!underwayShot || !blockedShot) break;
+            Vector3 probeStart = player.transform.position;
+            float probeTime = 0f;
+            while (probeTime < 0.25f)
+            {
+                moveShot.SetValue(pcShot, new Vector2(hShot, vShot));
+                yield return null;
+                probeTime += Time.deltaTime;
+            }
+            moveShot.SetValue(pcShot, Vector2.zero);
+            probeMoved = new Vector2(player.transform.position.x - probeStart.x, player.transform.position.z - probeStart.z).magnitude;
+            Debug.Log("[Test] Blocked hold probe: moved " + probeMoved.ToString("F3") + " m (attempt " + driveAttempt + ")");
+            if (probeMoved < 0.01f) { probePassed = true; break; }
+            Debug.Log("[Test] Blocked hold probe: moved " + probeMoved.ToString("F3") + " m - blocked state was transient, re-running the drive (attempt " + driveAttempt + " of 3)");
         }
-        moveShot.SetValue(pcShot, Vector2.zero);
-        Debug.Log("[Test] Drive-until-blocked: ended at " + player.transform.position + " after " + driveShot.ToString("F1") + " s, underway=" + underwayShot + " blocked=" + blockedShot);
+        if (!probePassed && underwayShot && blockedShot)
+            Assert.Fail("Blocked hold probe still moved " + probeMoved.ToString("F3") + " m after 3 drive attempts (bar 0.01 m) - the player is not solidly blocked, this is a real bug, not a flake");
         Assert.IsTrue(underwayShot,
             "Drive made no progress in 6 s — player stuck at " + player.transform.position + " (door impassable?)");
         Assert.IsTrue(blockedShot,

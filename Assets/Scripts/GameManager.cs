@@ -17,6 +17,11 @@ public class GameManager : MonoBehaviour
     public DayNightCycle dayNight;
     public MonsterKnock monster;
     public TorchController torch;
+    // PHASE 7: story mission chain + dialogue (wired by
+    // VillageBuilder.SetupSystems; null until then — every use below
+    // guards for null so the pre-Phase-7 behaviour survives).
+    public MissionManager missions;
+    public DialogueManager dialogue;
     public Pickup foodPickup;
     public Pickup waterPickup;
     public Pickup medicinePickup;
@@ -87,13 +92,26 @@ public class GameManager : MonoBehaviour
         foodCollected++;
         AudioManager.PlayPickup();
         ShowSubtitle(itemName + " mil gaya! (" + foodCollected + "/" + totalPickups + ")", 2.5f);
-        if (itemName == "Khana")
+        // PHASE 7: the mission chain owns the objective now, and a
+        // Battery pickup recharges the torch.
+        if (missions != null)
         {
-            SetObjective("Khana mil gaya! Raat hone se pehle ghar ke andar jao.");
+            missions.OnPickupCollected(itemName);
         }
-        else
+        if (itemName == "Battery" && torch != null)
         {
-            SetObjective("Saman mil gaya! Raat hone se pehle ghar ke andar jao.");
+            torch.AddBattery(100f);
+        }
+        if (missions == null)
+        {
+            if (itemName == "Khana")
+            {
+                SetObjective("Khana mil gaya! Raat hone se pehle ghar ke andar jao.");
+            }
+            else
+            {
+                SetObjective("Saman mil gaya! Raat hone se pehle ghar ke andar jao.");
+            }
         }
     }
 
@@ -107,6 +125,14 @@ public class GameManager : MonoBehaviour
     // the door's edge and the Y difference shrank the usable range).
     public void TryInteract()
     {
+        // PHASE 7: ACTION advances an open dialogue first. Advance is
+        // a no-op while a choice is showing, so the player must tap a
+        // choice or press 1 / 2 during a choice.
+        if (dialogue != null && dialogue.IsDialogueActive)
+        {
+            dialogue.Advance();
+            return;
+        }
         if (isOver || player == null) return;
 
         Vector3 p = player.transform.position;
@@ -124,23 +150,48 @@ public class GameManager : MonoBehaviour
         if (TryCollectPickup(batteryPickup)) return;
 
         // Fix-push P2-15: one line each from the NPCs (existing subtitles).
-        if (npcMukhiyaPos.sqrMagnitude > 0.01f &&
-            Vector3.Distance(p, npcMukhiyaPos) < 3f)
+        // PHASE 7: with missions wired, talk to the LIVE NPCs instead —
+        // positions follow the wandering NPCs and TalkTo runs the
+        // dialogue chain. Without missions the exact old one-liner
+        // behaviour stays (defensive fallback).
+        if (missions != null)
         {
-            ShowSubtitle(MukhiyaWarning, 4f);
-            return;
+            if (Vector3.Distance(p, missions.GetNpcPosition("mukhiya")) < 3f)
+            {
+                missions.TalkTo("mukhiya");
+                return;
+            }
+            if (Vector3.Distance(p, missions.GetNpcPosition("meera")) < 3f)
+            {
+                missions.TalkTo("meera");
+                return;
+            }
+            if (Vector3.Distance(p, missions.GetNpcPosition("pujari")) < 3f)
+            {
+                missions.TalkTo("pujari");
+                return;
+            }
         }
-        if (npcMeeraPos.sqrMagnitude > 0.01f &&
-            Vector3.Distance(p, npcMeeraPos) < 3f)
+        else
         {
-            ShowSubtitle("Meera: Mandir ke peeche se raat ko awaazein aati hain... pujari bhi wahan jaane se darta hai.", 4f);
-            return;
-        }
-        if (npcPujariPos.sqrMagnitude > 0.01f &&
-            Vector3.Distance(p, npcPujariPos) < 3f)
-        {
-            ShowSubtitle("Pujari: Mandir ka shivling gayab hai... jab se wo gaya, gaon par chhaya hai.", 4f);
-            return;
+            if (npcMukhiyaPos.sqrMagnitude > 0.01f &&
+                Vector3.Distance(p, npcMukhiyaPos) < 3f)
+            {
+                ShowSubtitle(MukhiyaWarning, 4f);
+                return;
+            }
+            if (npcMeeraPos.sqrMagnitude > 0.01f &&
+                Vector3.Distance(p, npcMeeraPos) < 3f)
+            {
+                ShowSubtitle("Meera: Mandir ke peeche se raat ko awaazein aati hain... pujari bhi wahan jaane se darta hai.", 4f);
+                return;
+            }
+            if (npcPujariPos.sqrMagnitude > 0.01f &&
+                Vector3.Distance(p, npcPujariPos) < 3f)
+            {
+                ShowSubtitle("Pujari: Mandir ka shivling gayab hai... jab se wo gaya, gaon par chhaya hai.", 4f);
+                return;
+            }
         }
 
         if (playerDoor != null &&
@@ -234,7 +285,17 @@ public class GameManager : MonoBehaviour
             ui.ShowCenter("SUBAH HO GAYI\nTum raat bhar bach gaye!", false);
             ui.ShowRestartButton(true);
         }
-        SetObjective("Phase 1 poora! Subah ho gayi — tum bach gaye.");
+        // PHASE 7: the dawn line depends on how the night went.
+        if (missions != null)
+        {
+            SetObjective(missions.GetEndingKind() == "good"
+                ? "Subah ho gayi — sab kaam poore, tum bach gaye!"
+                : "Subah ho gayi — bach gaye, par kuch kaam adhure reh gaye.");
+        }
+        else
+        {
+            SetObjective("Phase 1 poora! Subah ho gayi — tum bach gaye.");
+        }
     }
 
     public void Restart()
