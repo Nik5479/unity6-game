@@ -341,6 +341,8 @@ public class VillageBuilder : MonoBehaviour
     private readonly HashSet<string> _expansionColliderNames = new HashSet<string>();
     private readonly List<string> _expansionNewMaterials = new List<string>();
     private Material _pondWaterMat;
+    // PHASE 10 (Worker D): shared rain-puddle material (dark, glassy).
+    private Material _rainPuddleMat;
     private Material _awningClothMat;
 
     // Phase 3: real .glb models load async via glTFast. The CI test waits
@@ -3289,6 +3291,11 @@ public class VillageBuilder : MonoBehaviour
         lampLight.range = 10f;
         lampGlow = MakeGlowQuad("LampGlow", lampPos + new Vector3(0f, 3.3f, 0f), 2.2f, new Color(1f, 0.7f, 0.3f, 0.55f));
         Block(lampPos + new Vector3(0f, 1.6f, 0f), new Vector3(0.4f, 3.2f, 0.4f));
+
+        // PHASE 10 (Worker D): wet rain puddles on the lanes (see
+        // BuildRainPuddles) — flat quads on the ground, no collider
+        // (the player walks through puddles), no planar reflection.
+        BuildRainPuddles();
     }
 
     // VILLAGE GRAPHICS ROUND (2026-12-04): the old_well GLB floats
@@ -3316,6 +3323,92 @@ public class VillageBuilder : MonoBehaviour
         VillageColliders.Register(after);
         Debug.Log("[Village] Well grounded: wall base at -0.05 (was +0.35), bucket min.y "
             + after.min.y.ToString("0.00") + " (underground)");
+    }
+
+    // PHASE 10 (Worker D): wet rain puddles — flat quads on the
+    // ground (the expansion pond's construction: BuildQuadMesh
+    // rotated +90 deg X, y = 0.02), dark + glassy so the chowk lamp
+    // and moon specular read as wet ground. NO planar reflection
+    // (too expensive), NO new models, NO collider (walkable — the
+    // player walks THROUGH a puddle, not around it).
+    // Names are RainPuddle1..3 — never "Puddle" / "WaterPuddle"
+    // (both names are banned by ScreenshotTest (a2): the old opaque
+    // discs). One sits just south of the chowk lamp so the lamp
+    // glints on it; the other two sit on the north lane / chowk in
+    // the lane-night camera's view. Spots are clear of pickups:
+    // RainPuddle1 (x 1.4-3.6) misses the Battery pickup at (1.2,
+    // 2.8); RainPuddle2 (z 6.35-7.65) misses the handpump / Water
+    // pickup at z = 9; RainPuddle3 (x -1.3-0.3, z -1.6--0.4) misses
+    // the Food pickup at (-2.1, -2.3) and the well rim (x -5--3).
+    private void BuildRainPuddles()
+    {
+        if (_rainPuddleMat == null)
+        {
+            _rainPuddleMat = MakeRainPuddleMaterial();
+            if (_rainPuddleMat == null) return;
+        }
+        BuildRainPuddle("RainPuddle1", new Vector3(2.5f, 0.02f, 3.4f), new Vector3(2.2f, 1.6f, 1f));
+        BuildRainPuddle("RainPuddle2", new Vector3(0.5f, 0.02f, 7.0f), new Vector3(1.8f, 1.3f, 1f));
+        BuildRainPuddle("RainPuddle3", new Vector3(-0.5f, 0.02f, -1.0f), new Vector3(1.6f, 1.2f, 1f));
+    }
+
+    private void BuildRainPuddle(string name, Vector3 pos, Vector3 scale)
+    {
+        GameObject puddle = new GameObject(name);
+        puddle.transform.SetParent(villageRoot, false);
+        puddle.transform.position = pos;
+        puddle.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+        puddle.transform.localScale = scale;
+        MeshFilter mf = puddle.AddComponent<MeshFilter>();
+        mf.mesh = BuildQuadMesh();
+        MeshRenderer mr = puddle.AddComponent<MeshRenderer>();
+        mr.sharedMaterial = _rainPuddleMat;
+        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+    }
+
+    // PHASE 10 (Worker D): rain-puddle material — URP Lit,
+    // transparent, near-black blue, smoothness 1.0 (the lamp + moon
+    // specular IS the "reflection": no probe, no planar pass), a
+    // little metallic so the glint reads. The old MakeWaterMaterial
+    // is NOT reused: its pale (0.12, 0.17, 0.25, 0.7) colour reads
+    // as a light stain at night, not dark standing water. The
+    // MATERIAL name "RainPuddle" is not a GameObject name, so it
+    // cannot trip the ScreenshotTest (a2) bans on "Puddle" /
+    // "WaterPuddle" objects.
+    private Material MakeRainPuddleMaterial()
+    {
+        Shader s = GetStandardShader();
+        if (s == null)
+        {
+            Debug.LogWarning("[Village] Standard shader not available for RainPuddle");
+            return null;
+        }
+        Material m = new Material(s);
+        m.name = "RainPuddle";
+        m.color = new Color(0.05f, 0.06f, 0.10f, 0.82f);
+        m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        m.SetInt("_ZWrite", 0);
+        m.DisableKeyword("_ALPHATEST_ON");
+        m.EnableKeyword("_ALPHABLEND_ON");
+        m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+        m.SetFloat("_Surface", 1f);
+        m.SetFloat("_Blend", 0f);
+        m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        m.renderQueue = 3000;
+        m.SetFloat("_Metallic", 0.15f);
+        m.SetFloat("_Glossiness", 1f);
+        m.SetFloat("_Smoothness", 1f);
+        m.SetFloat("_Cull", 0f); // double-sided: the flat quad must read from above
+        m.enableInstancing = true;
+        Texture2D ripple = Tex("brown_mud_dry_nor_gl_1k");
+        if (ripple != null)
+        {
+            m.SetTexture("_BumpMap", ripple);
+            m.SetFloat("_BumpScale", 0.3f);
+            m.EnableKeyword("_NORMALMAP");
+        }
+        return m;
     }
 
     // ------------------------------------------------------------------
@@ -6139,6 +6232,14 @@ public class VillageBuilder : MonoBehaviour
         cycle.lampGlow = lampGlow;
         cycle.moonGlow = moonGlow;
         cycle.moonObject = moonGO;
+
+        // PHASE 10 (Worker D): rainy-night atmosphere — one cheap
+        // particle system, night-only, no new lights. Wired to the
+        // cycle here (not via OnNightStart += — SetupSystems assigns
+        // that delegate with =, so a += before this point would be
+        // wiped); RainController polls cycle.IsNight instead.
+        RainController rain = gameObject.AddComponent<RainController>();
+        rain.cycle = cycle;
 
         // Monster (tall dark figure, hidden until night).
         GameObject monsterGO = BuildMonster();

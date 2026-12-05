@@ -1048,7 +1048,101 @@ public class ScreenshotTest
         Assert.IsNotNull(shotTorch, "Screenshot 22 (torch night) failed to render");
         Assert.IsTrue(File.Exists(shotTorch), "Screenshot 22 file missing: " + shotTorch);
 
-        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20 + " | " + shotTorch + " | " + shotTorchOff);
+        // PHASE 10 (Worker D), shot 23: rain-night — the same
+        // lane-night pose as shots 20/22 (down the north lane toward
+        // the chowk lamp), with the rain ON: rain streaks + wet
+        // puddle glints + lamp glow in one frame. The cycle is
+        // already at night here (SkipToNight above) and the rain
+        // polls IsNight, so it has been running since night fell —
+        // which is also why the control frame below is a FRESH
+        // rain-off render, NOT lane-night.png: lane-night.png itself
+        // now contains rain, so comparing against it could never
+        // catch a dry frame. The torch is OFF here (restored above),
+        // so the wet specular reads from lamp + moon only.
+        // The rain is driven through the wired RainController
+        // (found by reflection, like the torch above). If it is not
+        // wired, FAIL loudly and leave the shot out — a dry frame
+        // must never be filed as rain-night. The rain is left ON
+        // afterwards (it is night; that is the correct state) and
+        // the camera is restored to the saved pose.
+        Behaviour followRain = cam.GetComponent("CameraFollow") as Behaviour;
+        if (followRain != null) followRain.enabled = false;
+        Component rainComp = FindComponent("RainController");
+        Assert.IsNotNull(rainComp, "Rain-night shot: RainController not found — the rain system is not wired, the shot cannot be taken");
+        System.Type rainType = rainComp.GetType();
+        MethodInfo rainStop = rainType.GetMethod("StopRain");
+        Assert.IsNotNull(rainStop, "Rain-night shot: RainController.StopRain() missing — cannot render the dry control frame");
+        MethodInfo rainStart = rainType.GetMethod("StartRain");
+        Assert.IsNotNull(rainStart, "Rain-night shot: RainController.StartRain() missing — cannot switch the rain on for the shot");
+        PropertyInfo rainIsRaining = rainType.GetProperty("IsRaining");
+        Assert.IsNotNull(rainIsRaining, "Rain-night shot: RainController.IsRaining missing — cannot verify the rain is actually falling");
+        cam.transform.position = new Vector3(-1.5f, 2.2f, 10f);
+        cam.transform.LookAt(new Vector3(2.5f, 1.5f, 1.5f));
+        yield return null;
+        // Dry control frame first (rain stopped + cleared), then the
+        // wet frame immediately after, with NO yield in between —
+        // the torch-guard pattern: any Update() between the two
+        // renders would move NPCs and re-roll the chowk lamp flicker
+        // (DayNightCycle.ApplyNight), both of which change the same
+        // pixels the guard measures. StartRain() prewarms the system
+        // (Simulate 0.8 s), so the streaks are already falling when
+        // the wet frame renders — no frame wait is needed.
+        rainStop.Invoke(rainComp, null);
+        string shotRainOff = RenderScreenshot(cam, "rain-off.png", 1280, 720);
+        Assert.IsNotNull(shotRainOff, "Rain-off comparison frame failed to render");
+        Assert.IsTrue(File.Exists(shotRainOff), "Rain-off comparison file missing: " + shotRainOff);
+        rainStart.Invoke(rainComp, null);
+        Assert.IsTrue((bool)rainIsRaining.GetValue(rainComp, null),
+            "Rain-night shot: rain did NOT start (IsRaining false after StartRain) — leaving the shot out, see the log");
+        string shotRain = RenderScreenshot(cam, "rain-night.png", 1280, 720);
+        Assert.IsNotNull(shotRain, "Screenshot 23 (rain night) failed to render");
+        Assert.IsTrue(File.Exists(shotRain), "Screenshot 23 file missing: " + shotRain);
+        // Rain pixel guard: the two frames share camera pose, lamp
+        // flicker state, NPC positions and puddles — the ONLY
+        // difference is the falling streaks. Sample every 4th pixel
+        // (a 9x5 grid would miss thin streaks) and require a real
+        // mean absolute luminance difference. Threshold 0.002 in 0-1
+        // luminance (~0.5/255): ESTIMATED, not measured (no Unity on
+        // this VM) — ~350 alive streaks, each ~0.5 m tall, covering
+        // roughly 1-3% of the frame at ~+0.3 luminance, give a mean
+        // delta of ~0.003-0.009. The guard logs the measured delta —
+        // read [Test] RainPixels on the first CI run and adjust the
+        // threshold if the margin is thin; a dry-vs-dry pair scores
+        // ~0.0000 by construction, so any real rain clears 0.002.
+        {
+            byte[] wetBytes = File.ReadAllBytes(shotRain);
+            byte[] dryBytes = File.ReadAllBytes(shotRainOff);
+            Texture2D texWet = new Texture2D(2, 2);
+            Texture2D texDry = new Texture2D(2, 2);
+            Assert.IsTrue(texWet.LoadImage(wetBytes), "Could not load rain-night.png for rain pixel sampling");
+            Assert.IsTrue(texDry.LoadImage(dryBytes), "Could not load rain-off.png for rain pixel sampling");
+            Assert.AreEqual(texWet.width, texDry.width, "Rain wet/dry frames differ in width — same camera pose expected");
+            Assert.AreEqual(texWet.height, texDry.height, "Rain wet/dry frames differ in height — same camera pose expected");
+            int w = texWet.width, h = texWet.height;
+            float absDelta = 0f;
+            int n = 0;
+            for (int px = 0; px < w; px += 4)
+            {
+                for (int py = 0; py < h; py += 4)
+                {
+                    absDelta += Mathf.Abs(SampleLum(texWet, px, py) - SampleLum(texDry, px, py));
+                    n++;
+                }
+            }
+            absDelta /= n;
+            Debug.Log("[Test] RainPixels wet-vs-dry meanAbsDelta=" + absDelta.ToString("F4")
+                + " (threshold 0.002, n=" + n + ")");
+            Object.Destroy(texWet);
+            Object.Destroy(texDry);
+            Assert.IsTrue(absDelta > 0.002f,
+                "Rain NOT visible: rain-night vs rain-off mean abs luminance delta=" + absDelta.ToString("F4")
+                + " (threshold 0.002) — rain-night.png is near-identical to the dry frame, see rain-off.png");
+        }
+        cam.transform.position = savedPos;
+        cam.transform.rotation = savedRot;
+        if (followRain != null) followRain.enabled = true;
+
+        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20 + " | " + shotTorch + " | " + shotTorchOff + " | " + shotRain + " | " + shotRainOff);
         yield return null;
     }
 

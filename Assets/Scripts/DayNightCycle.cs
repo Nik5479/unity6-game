@@ -52,6 +52,20 @@ public class DayNightCycle : MonoBehaviour
     private bool dawnFired;
     private bool duskFired;
     private float lampFlickerT;
+    // PHASE 10 (Worker D): the lamp switch-on moment (the reel's
+    // #5) — the chowk lamp + lanterns must come ALIVE at dusk, not
+    // just fade in over the 20 s dusk blend. lampSwitchOnT >= 0
+    // while the ramp runs; lampSwitchOnDone once it has fired (the
+    // lamp then stays at full through dusk and night, instead of
+    // following the slow blend back down); LampSwitchOnPulseFired
+    // goes true at the glow-swell peak. Reset at dawn.
+    public float LampSwitchOnDuration = 1.5f;
+    public bool LampSwitchOnPulseFired { get; private set; }
+    private float lampSwitchOnT = -1f;
+    private bool lampSwitchOnDone;
+    private float lampSwitchOnFrom;
+    private Vector3 lampGlowBaseScale;
+    private bool hasLampGlowBaseScale;
     // BHOOT GAON (Round 6, dark ground at night): the ambient-probe
     // push timer (see SetSky).
     private float nextProbe;
@@ -170,10 +184,17 @@ public class DayNightCycle : MonoBehaviour
                     duskFired = true;
                     if (OnDusk != null) OnDusk();
                 }
+                // PHASE 10 (Worker D): dusk is the lamp switch-on
+                // moment — the lamps ramp on over ~1.5 s from here.
+                BeginLampSwitchOn();
             }
         }
         else if (phase == 1)
         {
+            // PHASE 10 (Worker D): SkipToDusk lands mid-dusk without
+            // the transition above, so the ramp also triggers on the
+            // first dusk frame if it has not fired yet.
+            if (!lampSwitchOnDone && lampSwitchOnT < 0f) BeginLampSwitchOn();
             ApplyBlend(Mathf.Clamp01(t / duskLength));
             if (t >= duskLength)
             {
@@ -195,6 +216,10 @@ public class DayNightCycle : MonoBehaviour
                 phase = 3;
                 t = 0f;
                 IsNight = false;
+                // PHASE 10 (Worker D): dawn resets the switch-on so
+                // the next night gets its own moment (and the lamp
+                // goes out — SetLamp(0) in ApplyDawn).
+                ResetLampSwitchOn();
                 if (!dawnFired)
                 {
                     dawnFired = true;
@@ -216,6 +241,10 @@ public class DayNightCycle : MonoBehaviour
         phase = 2;
         t = 0f;
         IsNight = true;
+        // PHASE 10 (Worker D): a skipped-to night still gets the
+        // switch-on moment — the lamp ramps from 0 over ~1.5 s
+        // instead of snapping to full flicker.
+        if (!lampSwitchOnDone) BeginLampSwitchOn();
         if (!nightFired)
         {
             nightFired = true;
@@ -444,11 +473,76 @@ public class DayNightCycle : MonoBehaviour
         }
     }
 
+    // PHASE 10 (Worker D): the lamp switch-on moment. Starts the
+    // ~1.5 s ramp from the lamp's CURRENT level (0 at a natural dusk
+    // start, 0.5 after a SkipToDusk) up to full, with a one-time
+    // lampGlow swell. No-op if the ramp already fired or is running.
+    // The ramp is what makes the switch-on a VISIBLE moment: without
+    // it the lamp just follows the 20 s dusk blend (SetLamp(k)).
+    private void BeginLampSwitchOn()
+    {
+        if (lampSwitchOnDone || lampSwitchOnT >= 0f) return;
+        lampSwitchOnT = 0f;
+        lampSwitchOnFrom = (lampLight != null) ? Mathf.Clamp01(lampLight.intensity / 1.4f) : 0f;
+        LampSwitchOnPulseFired = false;
+        if (lampGlow != null)
+        {
+            lampGlowBaseScale = lampGlow.transform.localScale;
+            hasLampGlowBaseScale = true;
+        }
+    }
+
+    private void ResetLampSwitchOn()
+    {
+        lampSwitchOnT = -1f;
+        lampSwitchOnDone = false;
+        LampSwitchOnPulseFired = false;
+        if (lampGlow != null && hasLampGlowBaseScale)
+        {
+            lampGlow.transform.localScale = lampGlowBaseScale;
+        }
+    }
+
     private void SetLamp(float k, float flickerOverride = -1f)
     {
+        // PHASE 10 (Worker D): the switch-on ramp overrides the
+        // blend level. While it runs, the level eases from the
+        // switch-on start level to full (smoothstep) and the glow
+        // swells 1x -> 1.5x -> 1x across it. Once fired, the lamp
+        // STAYS at full through dusk and night (level = 1) instead
+        // of sinking back to the slow blend value — the lamps came
+        // on, they do not dim again until dawn.
+        float level = k;
+        if (lampSwitchOnT >= 0f)
+        {
+            lampSwitchOnT += Time.deltaTime;
+            float p = Mathf.Clamp01(lampSwitchOnT / LampSwitchOnDuration);
+            float s = p * p * (3f - 2f * p); // smoothstep
+            level = Mathf.Lerp(lampSwitchOnFrom, 1f, s);
+            if (p >= 0.5f) LampSwitchOnPulseFired = true;
+            if (lampGlow != null && hasLampGlowBaseScale)
+            {
+                lampGlow.transform.localScale = lampGlowBaseScale * (1f + 0.5f * Mathf.Sin(p * Mathf.PI));
+            }
+            if (p >= 1f)
+            {
+                lampSwitchOnT = -1f;
+                lampSwitchOnDone = true;
+                if (lampGlow != null && hasLampGlowBaseScale)
+                {
+                    lampGlow.transform.localScale = lampGlowBaseScale;
+                }
+            }
+        }
+        else if (lampSwitchOnDone)
+        {
+            level = 1f;
+        }
         if (lampLight != null)
         {
-            float intensity = (flickerOverride >= 0f) ? flickerOverride : (1.4f * k);
+            // The night flicker scales with the ramp too, so a
+            // skipped-to night also ramps up instead of snapping on.
+            float intensity = (flickerOverride >= 0f) ? flickerOverride * level : (1.4f * level);
             // PHASE 3: the night flicker changes most frames (intended),
             // but the held 0 / 1.4 values in day/dusk/dawn now skip the write.
             if (intensity != lastLampIntensity)
@@ -459,7 +553,7 @@ public class DayNightCycle : MonoBehaviour
         }
         if (lampGlow != null)
         {
-            bool active = k > 0.05f;
+            bool active = level > 0.05f;
             if (!hasLastLamp || active != lastLampGlowActive)
             {
                 lampGlow.SetActive(active);
