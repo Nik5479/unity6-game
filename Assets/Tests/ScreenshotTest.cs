@@ -1176,11 +1176,11 @@ public class ScreenshotTest
         // 2.2 m out at 1.5 m high, aiming at 1.1 m — the door fills the
         // frame. Torch restored to OFF afterwards (test ends here).
         Component torchDoor = null;
-        Component gmDoor = FindComponent("GameManager");
-        if (gmDoor != null)
+        Component gmDoorNight = FindComponent("GameManager");
+        if (gmDoorNight != null)
         {
-            FieldInfo torchDoorField = gmDoor.GetType().GetField("torch");
-            if (torchDoorField != null) torchDoor = torchDoorField.GetValue(gmDoor) as Component;
+            FieldInfo torchDoorField = gmDoorNight.GetType().GetField("torch");
+            if (torchDoorField != null) torchDoor = torchDoorField.GetValue(gmDoorNight) as Component;
         }
         Assert.IsNotNull(torchDoor, "Door-night shot: GameManager.torch is null — cannot light the door for the shot");
         MethodInfo torchDoorSetBattery = torchDoor.GetType().GetMethod("SetBatteryLevel");
