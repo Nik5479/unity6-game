@@ -413,14 +413,22 @@ public class FullRouteTest
 
         Component camFollow = FindComponent("CameraFollow");
         Assert.IsNotNull(camFollow, "[FullRouteTest] CameraFollow not found — cannot check the Phase 9 sensitivity setting");
-        PropertyInfo sensP = camFollow.GetType().GetProperty("SensitivityMultiplier");
-        Assert.IsNotNull(sensP, "[FullRouteTest] CameraFollow.SensitivityMultiplier missing — the Phase 9 sensitivity setting is not wired");
-        float sens0 = (float)sensP.GetValue(camFollow, null);
-        sensP.SetValue(camFollow, 1.5f, null);
-        Assert.AreEqual(1.5f, (float)sensP.GetValue(camFollow, null), 0.01f,
-            "[FullRouteTest] SensitivityMultiplier did not take 1.5 (read " + sensP.GetValue(camFollow, null) + ")");
-        sensP.SetValue(camFollow, sens0, null);
-        Assert.AreEqual(sens0, (float)sensP.GetValue(camFollow, null), 0.01f,
+        // FIXUP 5 (2026-12-05): SensitivityMultiplier is a public STATIC
+        // FIELD on CameraFollow (line 120), not a property — GetProperty
+        // can never find it, which is why this check failed on CI run
+        // 47488662227 attempt 2 the first time it ever executed (earlier
+        // runs died in the subtitle check before reaching SettingsCheck).
+        // The setting itself is wired (MobileControls.ApplySensitivity
+        // writes the field; CameraFollow multiplies both drag axes by
+        // it). Read/write it as a static field.
+        FieldInfo sensF = camFollow.GetType().GetField("SensitivityMultiplier", BindingFlags.Public | BindingFlags.Static);
+        Assert.IsNotNull(sensF, "[FullRouteTest] CameraFollow.SensitivityMultiplier missing — the Phase 9 sensitivity setting is not wired");
+        float sens0 = (float)sensF.GetValue(null);
+        sensF.SetValue(null, 1.5f);
+        Assert.AreEqual(1.5f, (float)sensF.GetValue(null), 0.01f,
+            "[FullRouteTest] SensitivityMultiplier did not take 1.5 (read " + sensF.GetValue(null) + ")");
+        sensF.SetValue(null, sens0);
+        Assert.AreEqual(sens0, (float)sensF.GetValue(null), 0.01f,
             "[FullRouteTest] SensitivityMultiplier did not restore to " + sens0.ToString("F2"));
 
         int quality = QualitySettings.GetQualityLevel();

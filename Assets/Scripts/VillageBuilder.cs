@@ -3753,13 +3753,25 @@ public class VillageBuilder : MonoBehaviour
         // camera pose can ever photograph the mango while it stands
         // (every view ray ends inside the sphere). The hero mango IS
         // the west tree there; the ring clone duplicates it 3 m away.
+        // PHASE 10 FIXUP 5 (2026-12-05, CI run 47488662227 attempt 2):
+        // the (21, 4) ring-1 banyan ALSO goes — same defect as the
+        // Phase 7 mango: its LIVE canopy radius is 6.87 m and its trunk
+        // stands 2.24 m from the hero banyan at (19, 5), so the sphere
+        // ENGULFS the hero tree and no camera pose can ever photograph
+        // it (every view ray ends inside the sphere — 129/144 banyan
+        // poses rejected by PoseClear in that run). The hero banyan IS
+        // the east tree there; the ring clone duplicates it 2 m away.
+        // r=2.0 skips exactly that slot (neighbours on the line are
+        // 5 m away; (21, 9) and (21, 14) are already skipped by the
+        // temple keep-out above).
         Vector3[] keepOut = new Vector3[]
         {
             new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f),
             new Vector3(-21f, 0f, 9f), new Vector3(-21f, 0f, 4f), new Vector3(-21f, 0f, -1f),
             new Vector3(-21f, 0f, 14f), new Vector3(-21f, 0f, -6f),
+            new Vector3(21f, 0f, 4f),
         };
-        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
+        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
         for (int k = 0; k < keepOut.Length; k++)
         {
             float dx = pos.x - keepOut[k].x, dz = pos.z - keepOut[k].z;

@@ -257,6 +257,30 @@ public class AudioUITest
             new System.Type[] { typeof(string), typeof(float) });
         showNow.Invoke(m_ui, new object[] { "", 0f });
         yield return null;
+        // FIXUP 5 (2026-12-05): wait out the intro subtitle sequence
+        // before starting LINE_A. VillageBuilder.IntroSequence plays
+        // four 4 s lines through the SAME FIFO queue (17.4 s from the
+        // core gate) — CI run 47488662227 attempt 2 failed here because
+        // the intro's third line ("Shaam hote hi gaon darwaze band kar
+        // leta hai.") landed behind LINE_C and showed instead of the
+        // expected clear. The clean slate above only clears what is
+        // showing now; the intro keeps feeding lines on its own 4.2 s
+        // schedule. Poll until the line has been empty for 5 s straight
+        // (intro lines are 4 s long with 0.2 s gaps, so 5 s of quiet
+        // proves the intro is done); fail loudly if the line never stays
+        // quiet — something would be writing subtitles continuously.
+        float quietFor = 0f;
+        float quietWait = 0f;
+        while (quietFor < 5f && quietWait < 30f)
+        {
+            yield return new WaitForSeconds(0.5f);
+            quietWait += 0.5f;
+            if (SubtitleText() == "") quietFor += 0.5f;
+            else quietFor = 0f;
+        }
+        Assert.AreEqual("", SubtitleText(),
+            "[AudioUITest] Subtitle line never stayed quiet for 5 s within 30 s (still '" + SubtitleText()
+            + "') — the intro sequence (or another writer) is still feeding the queue; the FIFO check cannot start clean");
         MethodInfo show = RequireUiMethod("ShowSubtitle",
             new System.Type[] { typeof(string), typeof(float) });
         show.Invoke(m_ui, new object[] { "LINE_A", 0.5f });

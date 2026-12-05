@@ -282,7 +282,7 @@ public class SizeCheckTest
                 }
                 else
                 {
-                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs (clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), tractor sightline (clearance > 0.01 m) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
+                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs (clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), village-interior (camera inside the village |20| boundary), tractor sightline (clearance > 0.01 m) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
                 }
             }
             for (int si = 0; si < 4 && usedSide < 0; si++)
