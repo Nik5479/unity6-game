@@ -174,7 +174,7 @@ public static class VillageLayoutData
         new LayoutCircle("Tree_Mango", -18f, -5f, 0.6f),
         // Banyan root circle (r 0.8, conservative). For House_13 the check
         // uses the trunk BLOCK below instead (DESIGN §1.5c).
-        new LayoutCircle("Tree_Banyan", 19f, 5f, 0.8f),
+        new LayoutCircle("Tree_Banyan", 3.5f, 19.5f, 0.8f), // PHASE 11 2026-12-05: hero banyan moved (19,5)->(3.5,19.5)
         new LayoutCircle("ChowkLamp", 2.5f, 1.5f, 0.4f),
         new LayoutCircle("ChowkLantern", 3.2f, 2.2f, 0.4f),
         new LayoutCircle("Matka", -4.2f, 9.2f, 0.4f),
@@ -184,8 +184,8 @@ public static class VillageLayoutData
     // Banyan trunk Block (0.7 x 0.7 — the loader's Trunk collider). Used
     // for the House_13 banyan clearance (DESIGN §1.5c: gap 0.41 m to the
     // Block, not 0.00 m to the conservative r 0.8 root circle).
-    public const float BanyanTrunkX = 19f;
-    public const float BanyanTrunkZ = 5f;
+    public const float BanyanTrunkX = 3.5f; // PHASE 11 2026-12-05: moved with the hero banyan
+    public const float BanyanTrunkZ = 19.5f; // PHASE 11 2026-12-05: moved with the hero banyan
     public const float BanyanTrunkHalf = 0.35f;
 
     // ---- Monster path + test points (DESIGN §1.2/§1.3 — frozen) ----
@@ -325,7 +325,7 @@ public static class VillageLayoutData
     {
         new LayoutProp("Handpump_2", -1f, 18f, 0.8f, 0.8f, 0f),
         new LayoutProp("Handpump_3", 10.5f, -3f, 0.8f, 0.8f, 30f),
-        new LayoutProp("Chabutra", 19f, 5f, 3.0f, 3.0f, 0f),
+        new LayoutProp("Chabutra", 3.5f, 19.5f, 3.0f, 3.0f, 0f), // PHASE 11 2026-12-05: moved with the hero banyan
         new LayoutProp("KiranaCounter", 5.75f, -4f, 0.6f, 1.8f, 0f),
         new LayoutProp("VillagePond", 16.1f, 8.2f, 3.4f, 3.0f, 0f),
         new LayoutProp("Field_2", -14.5f, -19f, 5.0f, 3.0f, 0f),

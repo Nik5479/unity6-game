@@ -3473,8 +3473,24 @@ public class VillageBuilder : MonoBehaviour
             new Vector3(-18f, 0f, -5f), 9f, GltfModelLoader.ColliderMode.Trunk, g => mango = g, 0.2f);
         // Replacement 2026-11-07: Chinese Banyan, 111k tris with real
         // aerial roots (the old 3.2k-tri banyan + its 35 m base disc are gone).
+        // PHASE 11 (2026-12-05, banyan layout fix): MOVED (19, 5) -> (3.5, 19.5),
+        // to the north lane by the gate. The (19, 5) spot has NO ground-level
+        // sightline (Phase 10: 48/49, the one open failure — west = House_2 +
+        // haveli, south = haveli, east/north = the jungle-ring wall), and the
+        // Phase 10 proposal (19, 13.8) is unbuildable: the trunk lands INSIDE
+        // the AngkorTemple footprint (21, 12; 6.04 x 4.61 m at yaw -90 — the
+        // trunk at (19, 13.8) is 0.30 m inside its west face), so every south
+        // ray would cross 9 m of stone. The new spot is the north-lane tree
+        // by the gate: trunk clear of the Gate (2.14 m), the HeroCar
+        // (2.78 m) and Field_3 (4.16 m); the two north-ring clones that
+        // engulf it are kept out below, and the hero canopy itself
+        // (11.4 m wide, x -2.2..9.2) plugs the gap at the gate. House_2
+        // is NOT moved: the move was only needed for the (19, 13.8) ray
+        // window, and it would leave House_2's south wall 0.03 m from the
+        // Cart at (5, 0.5). See village-phase11/banyan/NOTES.md for the
+        // full geometry (12/288 honest passing poses, best 0.956).
         yield return LoadRealTree("chinese_banyan_ficus_microcarpa_9_tpa1.glb", "Tree_Banyan",
-            new Vector3(19f, 0f, 5f), 13f, GltfModelLoader.ColliderMode.Trunk, g => banyan = g, 0.2f);
+            new Vector3(3.5f, 0f, 19.5f), 13f, GltfModelLoader.ColliderMode.Trunk, g => banyan = g, 0.2f);
         // ROUND 5 (final chance): the hero palm is REMOVED, not replaced.
         // Its trunk is stacked flat yellow plates IN the model geometry
         // (verified in the .glb: a single trunk mesh of ringed plates) —
@@ -3775,14 +3791,33 @@ public class VillageBuilder : MonoBehaviour
         // the line are 5 m away). The (21, -6) clone stays: its sphere
         // (r 5.88 m, 11.2 m away) does not engulf the hero tree, it only
         // blocks some south cameras, which PoseClear rejects per-pose.
+        // (Phase 11: the hero banyan has since moved to (3.5, 19.5) — the
+        // "(19, 5)" above is the Phase 10 position, kept as history.)
+        // PHASE 11 (2026-12-05, banyan layout fix): the (4, 21) and
+        // (8, 21) ring-1 banyans ALSO go — the hero banyan now stands at
+        // (3.5, 19.5), 1.5 m south of the north ring line, and both clones
+        // engulf it: (4, 21) stands 1.58 m from the trunk (live radius
+        // ~6.7 m) and (8, 21) stands 4.74 m away (live radius ~5.9 m), so
+        // the trunk and the tree's mid-height point sit inside both
+        // spheres and no ground pose can photograph it. Same r=2.0
+        // precedent (neighbours on the north line are 4 m away, so each
+        // keep-out skips exactly one slot). The next north clone,
+        // (12, 21), stays: 8.63 m away vs ~7.5 m radius (1.11 m clear on
+        // measured radii; 0.08 m on the pessimistic max — if CI's live
+        // radius ever exceeds ~8.6 m, add (12, 21) the same way). The
+        // (21, 4) / (21, -1) keep-outs above STAY even though the hero
+        // tree no longer stands at (19, 5): they cost two east-ring
+        // clones and the wall still reads solid; restoring them is a
+        // separate decision, not part of this move.
         Vector3[] keepOut = new Vector3[]
         {
             new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f),
             new Vector3(-21f, 0f, 9f), new Vector3(-21f, 0f, 4f), new Vector3(-21f, 0f, -1f),
             new Vector3(-21f, 0f, 14f), new Vector3(-21f, 0f, -6f),
             new Vector3(21f, 0f, 4f), new Vector3(21f, 0f, -1f),
+            new Vector3(4f, 0f, 21f), new Vector3(8f, 0f, 21f),
         };
-        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
+        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
         for (int k = 0; k < keepOut.Length; k++)
         {
             float dx = pos.x - keepOut[k].x, dz = pos.z - keepOut[k].z;
@@ -5755,12 +5790,14 @@ public class VillageBuilder : MonoBehaviour
 
     private void BuildExpansionChabutra()
     {
-        GameObject box = BoxShared("Chabutra", new Vector3(19f, 0.2f, 5f), new Vector3(3.0f, 0.4f, 3.0f), matStone, villageRoot);
+        // PHASE 11 (2026-12-05, banyan layout fix): moved with the hero
+        // banyan (19, 5) -> (3.5, 19.5) — the platform is the tree's base.
+        GameObject box = BoxShared("Chabutra", new Vector3(3.5f, 0.2f, 19.5f), new Vector3(3.0f, 0.4f, 3.0f), matStone, villageRoot);
         // Trunk-through-platform exception (DESIGN §3): the banyan trunk
         // passes through the platform by design; the trunk's Trunk block
         // stays, and the platform top is a walkable (0.40 m < StepUp 0.45).
         // No Block for the platform itself — it is walked on, not into.
-        VillageColliders.RegisterWalkable(19f, 5f, 1.5f, 0.40f);
+        VillageColliders.RegisterWalkable(3.5f, 19.5f, 1.5f, 0.40f);
         Bounds b = GetWorldBounds(box);
         NoteExpansionEntry("Chabutra", b, 0f, false, "landmark", 3.0f, 3.0f, 0.4f, 0f, "");
     }
