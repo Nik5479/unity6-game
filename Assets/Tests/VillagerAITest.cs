@@ -710,7 +710,11 @@ public class VillagerAITest
     }
 
     // An open spot ~dist m from `from` for the possession test: 8
-    // compass directions, walkable AND A*-reachable from the NPC.
+    // compass directions, walkable AND A*-reachable from the NPC AND with
+    // a clear line of sight from the NPC. Walkable + reachable alone is
+    // not "in the open" — see the FIXUP 1 note on the sightline check
+    // below: the south spot passes both, yet the handpump sits exactly
+    // on its sightline and the villager can never sense the player.
     private Vector3 PickOpenSpotNear(Vector3 from, float dist)
     {
         Vector3[] dirs = new Vector3[]
@@ -725,6 +729,22 @@ public class VillagerAITest
             Vector3 spot = from + d * dist;
             if (!CanMoveTo(new Vector3(spot.x, 0.5f, spot.z), 0.4f)) continue;
             if (PathLength(from, spot) < 0f) continue;
+            // FIXUP 1 (NightPossessedChase — root cause): the spot must
+            // also have a CLEAR LINE OF SIGHT from the NPC. The old code
+            // picked the first walkable + reachable spot, which was the
+            // SOUTH spot (1.5, 2) — but the sightline from Villager_Man
+            // (1.5, 10.5) to (1.5, 2) runs straight through the handpump
+            // at (1.5, 9) (FullBounds, 1.3 m tall), so
+            // HasLineOfSight's 0.45 m probes read it blocked and
+            // CanSensePlayer() was false every frame: possession engaged
+            // (IsPossessed true) but the villager never shambled — 0.0 m
+            // closed in 2.5 s. The west spot (-7, 10.5) passes all three
+            // checks (its sightline clears the player-house north edge
+            // by 0.66 m and the matka by 1.3 m) and is picked instead.
+            // The handpump genuinely blocks a 2D sight probe, so the
+            // runtime is NOT changed — the test's "in the open" premise
+            // was false for the south spot. 8.5 m / sight 10 m unchanged.
+            if (!HasClearSight(from, spot)) continue;
             return new Vector3(spot.x, 0.5f, spot.z);
         }
         Assert.Fail("No open spot ~" + dist + " m from " + from + " (all 8 directions blocked or pathless) — the possession test cannot be set up");
@@ -753,6 +773,37 @@ public class VillagerAITest
         float len = 0f;
         for (int i = 1; i < path.Count; i++) len += FlatDist(path[i - 1], path[i]);
         return len;
+    }
+
+    // FIXUP 1: line of sight via VillagePathfinder.HasLineOfSight
+    // (reflection, mirror of PathLength above), same 0.45 m probe radius
+    // the monster/villager senses use. False when the check itself
+    // cannot run — the caller then skips the spot, and PickOpenSpotNear
+    // fails loudly if no spot qualifies, instead of silently testing a
+    // sightline that a prop blocks.
+    private bool HasClearSight(Vector3 from, Vector3 to)
+    {
+        System.Type pf = FindType("VillagePathfinder");
+        if (pf == null)
+        {
+            Debug.LogWarning("[VillagerAITest] HasClearSight: VillagePathfinder type not found — spot rejected");
+            return false;
+        }
+        MethodInfo m = pf.GetMethod("HasLineOfSight", BindingFlags.Public | BindingFlags.Static);
+        if (m == null)
+        {
+            Debug.LogWarning("[VillagerAITest] HasClearSight: VillagePathfinder.HasLineOfSight missing — spot rejected");
+            return false;
+        }
+        try
+        {
+            return (bool)m.Invoke(null, new object[] { from, to, 0.45f });
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[VillagerAITest] HasLineOfSight threw: " + e.Message + " — spot rejected");
+            return false;
+        }
     }
 
     // ==================================================================

@@ -3841,18 +3841,32 @@ public class VillageBuilder : MonoBehaviour
         // x[-13.37,-4.76] z[2.27,9.84] (see NOTES.md), and (-6, 8) is
         // inside them, as is Chicken_1 (-8.5, 9.5) — the known
         // spawn-inside-collider bug MovementTest already excludes the
-        // chicken for. (-14, 13) is open field OUTSIDE the house: its
-        // centre is 3.22 m from the house's NW corner (-13.37, 9.84),
-        // so the r3 disc clears the house by 0.22 m; House_7's NE
-        // corner (-13.97, 9.86) is 3.14 m away (disc clears it by
-        // 0.14 m); the cattle shed's south edge (z 17.25) is 1.25 m
-        // beyond the disc's north edge (z 16); House_9's nearest
-        // corner is ~11 m south. PickTarget's CanMoveTo check still
-        // filters any target the disc grazes against a wall.
+        // chicken for.
+        // FIXUP 1 (WolfNotAtDoor — root cause): (-14, 13) was WRONG —
+        // it is inside HOUSE_5, not open field. House_5 sits at
+        // (-13, 13), the SAME old_village_house .glb as House_7, whose
+        // CI-measured footprint is 4.48x4.11 at 4.0 m height
+        // ([ValidateVillage] SCALE House_7) — at House_5's 5.5 m that
+        // scales to ~6.16x5.65, yaw -20 deg, so (-14, 13) is 1.0 m
+        // from its centre, deep inside its FullBounds block (CI:
+        // "[AnimalRoam] Wolf still blocked at (-14, 13) after removing
+        // its own bounds", and UnregisterContaining refused it — the
+        // block is > 4 m, the size guard). Worker B's clearance math
+        // checked the PLAYER house and House_7 corners and never
+        // checked House_5 at all. New den (-19, 13): 2.1 m clear of
+        // House_5's scaled-GLB AABB (1.5 m even under the widest
+        // 9.04 m-wide reading in the cattle-shed comment), 3.2 m
+        // clear of House_7's north edge (z 9.81), 2.4 m from the
+        // nearest ring tree (-21, 11), 4.3 m south of the cattle-shed
+        // fence (z 17.25), 17.1 m from the true DoorFront (-2.76, 7.6)
+        // (needs > radius 3 + 3.0 = 6.0 m). The r3 disc grazes
+        // House_5's west edge by at most a ~1 m sliver at its east
+        // side; PickTarget's CanMoveTo check still filters any target
+        // the disc grazes against a wall.
         yield return LoadProp("Dire_Wolf_Lite.glb", "Wolf",
-            new Vector3(-14f, 0f, 13f), 0f, 0.75f,
+            new Vector3(-19f, 0f, 13f), 0f, 0.75f,
             GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.None,
-            g => AddAnimalRoam(g, new Vector3(-14f, 0f, 13f), 3f, 0.9f, true));
+            g => AddAnimalRoam(g, new Vector3(-19f, 0f, 13f), 3f, 0.9f, true));
     }
 
     // Fix-push P2-18b: a pickup crate like the food one (Box + Pickup).

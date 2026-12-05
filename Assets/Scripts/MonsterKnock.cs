@@ -268,6 +268,11 @@ public class MonsterKnock : MonoBehaviour
             t = 0f;
             knocksDone = 0;
             nextKnockAt = 1.2f;
+            // FIXUP 1 (SearchAfterLosingPlayer): seed lastSeenPos here so
+            // the stage 3 chase never steers at a stale value (kLair) on
+            // its first unsensed frame — the stage 6 -> 3 entry already
+            // does this; the stage 1/2 -> 3 entry did not.
+            lastSeenPos = player.position;
             if (GameManager.Instance != null)
             {
                 GameManager.Instance.ShowSubtitle("Wo tumhe dekh raha hai... bhaago!", 3f);
@@ -390,7 +395,20 @@ public class MonsterKnock : MonoBehaviour
                     return;
                 }
                 if (attackCooldownT > 0f) attackCooldownT -= Time.deltaTime;
-                WalkToward(player.position, kChaseSpeed);
+                // FIXUP 1 (SearchAfterLosingPlayer — root cause): while
+                // UNSENSED, walk to the LAST-SEEN position, not the
+                // player's live position. The old code steered at
+                // player.position every frame, so the monster magically
+                // knew where the player was without sensing him: it
+                // closed the 30 m gap at 6.8 m/s, re-sensed inside
+                // crouch range, reset the 4 s lose-timer, and stage 3
+                // never exited (CI: stage -> 3 at 0.7 s sim, never left
+                // it, then a catch at the hiding spot). Sensed -> live
+                // position (unchanged); unsensed -> lastSeenPos, so the
+                // lose timer fires and stage 7 (search) -> 6 (patrol)
+                // follows, as designed.
+                Vector3 chaseTarget = sensed ? player.position : lastSeenPos;
+                WalkToward(chaseTarget, kChaseSpeed);
                 if (Vector3.Distance(Flat(monster.position), Flat(player.position)) < kCatchRadius)
                 {
                     // PHASE 8: a catch is an ATTACK, not instant GameOver.

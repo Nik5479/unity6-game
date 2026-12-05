@@ -325,6 +325,24 @@ public class MonsterAITest
             Assert.IsTrue(exhausted,
                 "Stamina never reached 0 after 15 s sim of held run (stamina=" + StaminaValue()
                 + ") — run drain is not ~14/s");
+            // FIXUP 1 (test race, NOT a runtime bug — no threshold
+            // changed): this loop breaks as soon as stamina reads
+            // <= 0.5, but PlayerController sets runLocked only when
+            // Stamina actually reaches 0 (Stamina <= 0f) in its own
+            // Update — up to ~0.5 stamina (~1 frame at 14/s) BEFORE
+            // the lock engages. Asserting CanRun immediately reads the
+            // pre-lock frame ("CanRun is still true at 0 stamina").
+            // Keep holding run until the lock flips (short timeout),
+            // then assert. If the lock never engages, the loop times
+            // out with CanRun still true and the assert below fails
+            // exactly as before.
+            t0 = Time.time;
+            while (Time.time - t0 < 3f && CanRunValue())
+            {
+                SetPlayerRunInput(Vector3.forward);
+                yield return null;
+                TreadmillShift(false);
+            }
             Assert.IsFalse(CanRunValue(),
                 "CanRun is still true at 0 stamina — the run lock on exhaustion is missing");
 
@@ -500,9 +518,20 @@ public class MonsterAITest
     // ------------------------------------------------------------------
     // 5. HidingWorks
     // ------------------------------------------------------------------
-    // Monster posted at (0,0) facing north (+z), player at (0,12) — 12 m.
+    // Monster posted at (2,0) facing north (+z), player at (2,12) — 12 m.
     // Crouched + still + torch off: NOT sensed (crouch sight 8 m) — no
     // chase within 10 s. Same player standing: chased (sight 20 m).
+    // FIXUP 1: the lane is x=2, NOT x=0. The x=0 lane runs past
+    // Haystack_1 at (0.5, 12.5) — its registered block is
+    // x[-0.1, 1.1] z[11.9, 13.1] (VillageBuilder.BuildHaystack) — so the
+    // player at (0, 12) stands 0.14 m from the haystack and
+    // HasLineOfSight's 0.45 m probes read the sightline as blocked: a
+    // STANDING player at 12 m was never sensed, and the crouch half
+    // passed only vacuously. The x=2 lane is genuinely open (nearest
+    // blocks: House_2 west wall x=3.22, 1.2 m east; Haystack_1, 0.9 m
+    // west of the player; Charpai_2 has no collider; the horse at (2, 5)
+    // loads with ColliderMode.None and the sight check is static-only).
+    // 12 m / 20 m sight / 10 s are unchanged — only the lane moved.
     // The monster is re-posted every frame while stage 1/2 so the 12 m
     // geometry stays fixed (otherwise it walks to the door and closes
     // the distance, which would sense the player for the wrong reason).
@@ -520,9 +549,9 @@ public class MonsterAITest
         Transform mon = MonsterTransform();
         Assert.IsNotNull(mon, "MonsterKnock.monster transform is null — cannot post the monster");
         mon.gameObject.SetActive(true);
-        mon.position = new Vector3(0f, mon.position.y, 0f);
+        mon.position = new Vector3(2f, mon.position.y, 0f);
         mon.rotation = Quaternion.Euler(0f, 0f, 0f); // forward +z, at the player
-        TeleportPlayer(new Vector3(0f, 0.5f, 12f));
+        TeleportPlayer(new Vector3(2f, 0.5f, 12f));
         SetPlayerStill();
         SetCrouch(true);
         InvokeMonster("BeginNight");
@@ -1018,14 +1047,14 @@ public class MonsterAITest
         }
     }
 
-    // Hold the monster at its (0,0) post, facing the player, while the
+    // Hold the monster at its (2,0) post, facing the player, while the
     // night is in stage 1/2 — the HidingWorks geometry guard.
     private void RepostMonster(Transform mon)
     {
         int st = MonsterStage();
         if (st == 1 || st == 2)
         {
-            mon.position = new Vector3(0f, mon.position.y, 0f);
+            mon.position = new Vector3(2f, mon.position.y, 0f);
             mon.rotation = Quaternion.Euler(0f, 0f, 0f);
         }
     }
