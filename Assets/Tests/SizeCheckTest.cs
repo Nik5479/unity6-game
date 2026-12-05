@@ -282,7 +282,7 @@ public class SizeCheckTest
                 }
                 else
                 {
-                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs (clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), village-interior (camera inside the village |20| boundary), tractor sightline (clearance > 0.01 m) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
+                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs x 2 cameras (ground + high, clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), village-interior (camera inside the village |20| boundary), tractor sightline (clearance > 0.01 m) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
                 }
             }
             for (int si = 0; si < 4 && usedSide < 0; si++)
@@ -693,6 +693,28 @@ public class SizeCheckTest
         // frame top. clear+16 puts the camera ~28 m from the centre;
         // the score below picks the best passing distance, it does not
         // force the farthest one.
+        // FIXUP 7 (2026-12-05, CI run 47494308327): two camera
+        // configs per bearing/standoff. The ground camera (4 m back,
+        // 1.7 m up, lookTarget = midpoint of player chest and tree
+        // point) can never photograph this tree: the tree sits at the
+        // east edge (19, 5) with House_2 (11.55 m wide, 5.5 m tall)
+        // directly west of it and the haveli (8 m) south-west, so
+        // every ground ray to the tree crosses a roof, and the
+        // lookTarget itself lands inside House_2's padded footprint
+        // for most standoffs (144/144 ground candidates rejected in
+        // run 47494308327: 78 canopy, 44 building, 21 jungle-side,
+        // 1 tractor). The high camera (8 m back, 12 m up, lookTarget
+        // = the tree point at 35% height) looks DOWN over the roofs
+        // at the sun-lit canopy top — the Phase 5 diagnosis was that
+        // a ground camera sees the unlit canopy UNDERSIDE, so the
+        // high shot should also read brighter. The score below picks
+        // the best passing config; the gates are identical.
+        float[][] camConfigs = new float[][]
+        {
+            new float[] { 4.0f, 1.7f },   // ground: eye-level, midpoint aim
+            new float[] { 8.0f, 12.0f },  // high: 12.5 m up, tree-point aim
+        };
+        string bestCamTag = "";
         float[] standoffs = new float[] { clear, clear + 2.0f, clear + 4.0f, clear + 6.0f, clear + 8.0f,
             clear + 10.0f, clear + 12.0f, clear + 14.0f, clear + 16.0f };
         bool found = false;
@@ -709,120 +731,130 @@ public class SizeCheckTest
                 dir.Normalize();
                 Vector3 pp = b.center + dir * standoffs[ms];
                 pp.y = 0.5f;
-                Vector3 cp = pp + dir * 4.0f + new Vector3(0f, 1.7f, 0f);
-                Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
-                Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
-                Vector3 lt = (chest + objPoint) * 0.5f;
-                if (!PoseClear(pp, cp, lt, "Tree_Banyan", buildings, buildingNames, canopies))
+                for (int mc = 0; mc < camConfigs.Length; mc++)
                 {
+                    string camTag = mc == 0 ? "ground" : "high";
+                    Vector3 cp = pp + dir * camConfigs[mc][0] + new Vector3(0f, camConfigs[mc][1], 0f);
+                    Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
+                    Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
+                    // FIXUP 7: the high camera aims at the tree point, not the
+                    // midpoint — a midpoint aim drags the ray down through the
+                    // houses (the ray ends inside House_2); the tree point
+                    // keeps the ray above the roofs. The ground camera keeps
+                    // the midpoint aim (Nilesh centred with the tree).
+                    Vector3 lt = mc == 0 ? (chest + objPoint) * 0.5f : objPoint;
+                    if (!PoseClear(pp, cp, lt, "Tree_Banyan", buildings, buildingNames, canopies))
+                    {
+                        Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                            + standoffs[ms].ToString("F1") + " m " + camTag + " rejected by PoseClear (see rejection line above)");
+                        continue;
+                    }
+                    // PHASE 9 (Worker C): canopy-clearance gate — the camera
+                    // must stand OUTSIDE the tree bounds + 1.5 m margin.
+                    // A camera inside the fringe fills the frame with
+                    // leaves no matter how clear the tractor sightline is.
+                    if (canopyExclusion.Contains(cp))
+                    {
+                        Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                            + standoffs[ms].ToString("F1") + " m " + camTag + " canopy-BLOCKED (camera " + cp
+                            + " inside canopy exclusion " + canopyExclusion + ")");
+                        continue;
+                    }
+                    // FIXUP 3 (2026-12-05): village-interior gate — the
+                    // camera must stay inside the village (|x|,|z| <= 20).
+                    // The sun-side bearings point EAST, past the banyan into
+                    // the jungle ring: CI run 47484470229 picked bearing
+                    // 202.5 deg with the camera at (42.7, 2.2, 1.8) — 24 m
+                    // east of the tree, deep among ring/far trees — and
+                    // size-banyan.png came out as a wall of foreground
+                    // foliage with Nilesh tiny, even though every projected
+                    // -bounds assert passed (a bounds rect cannot see
+                    // foreground foliage). The tree is at the east edge
+                    // (19, 5), so west/south bearings from inside the
+                    // village still frame it with sky behind; the crown may
+                    // read backlit from the west, which the crown-luminance
+                    // assert below verifies honestly.
+                    if (Mathf.Abs(cp.x) > 20f || Mathf.Abs(cp.z) > 20f)
+                    {
+                        Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                            + standoffs[ms].ToString("F1") + " m " + camTag + " jungle-side (camera " + cp
+                            + " outside the village |20| boundary — foreground foliage, not a clean shot)");
+                        continue;
+                    }
+                    // PHASE 10 (Worker B): tractor sightline is a GATE now,
+                    // not the score — maximising it picked the bad Phase 9
+                    // pose (17.52 m clearance, trunk-slab frame).
+                    float tractorClear = TractorSightlineClearance(cp, pp, tractorBounds, hasTractorBounds,
+                        tractorSphereC, tractorSphereR);
+                    if (tractorClear <= 0.01f)
+                    {
+                        Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                            + standoffs[ms].ToString("F1") + " m " + camTag + " tractor-BLOCKED (sightline clearance "
+                            + tractorClear.ToString("F2") + " m)");
+                        continue;
+                    }
+                    // PHASE 10 (Worker B): framing score from the projected
+                    // rects. The camera is moved to the candidate pose
+                    // (transform only, no render) so WorldToScreenPoint
+                    // measures the frame this pose would actually produce;
+                    // the caller applies the winning pose afterwards, so
+                    // leaving the camera at the last scored pose is
+                    // harmless. Nilesh's box at the candidate is built
+                    // from his live footprint (heroBounds.size) standing
+                    // on pp — the same feet convention as `chest` above
+                    // (pp is the ground point, chest 1.2 m above it).
+                    // Score-only approximation: the assert below re-measures
+                    // from his live rendered bounds after the pose lands.
+                    cam.transform.position = cp;
+                    cam.transform.LookAt(lt);
+                    Rect treeRect, heroRect;
+                    string why;
+                    if (!TryProjectedPixelRect(cam, b, 960, 540, out treeRect, out why)
+                        || !TryProjectedPixelRect(cam,
+                            new Bounds(pp + new Vector3(0f, heroH * 0.5f, 0f),
+                                new Vector3(heroBounds.size.x, heroH, heroBounds.size.z)),
+                            960, 540, out heroRect, out why))
+                    {
+                        Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                            + standoffs[ms].ToString("F1") + " m " + camTag + " unprojectable (" + why + ")");
+                        continue;
+                    }
+                    float treeH = treeRect.height / 540f;
+                    float topGap = 1f - treeRect.yMax / 540f;
+                    float heroHfrac = heroRect.height / 540f;
+                    bool heroInFrame = heroRect.xMin >= 0f && heroRect.yMin >= 0f
+                        && heroRect.xMax <= 960f && heroRect.yMax <= 540f;
+                    float treeScore = 1f - Mathf.Clamp01(Mathf.Abs(treeH - 0.55f) / 0.35f);
+                    float marginScore = Mathf.Clamp01(topGap / 0.15f);
+                    float nileshScore = heroInFrame ? Mathf.Clamp01((heroHfrac - 0.08f) / 0.10f) : 0f;
+                    float sunScore = sunDir == Vector3.zero
+                        ? 0.5f : (Vector3.Dot(dir, sunDir) + 1f) * 0.5f;
+                    float score = 0.45f * treeScore + 0.30f * marginScore + 0.15f * nileshScore + 0.10f * sunScore;
                     Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
-                        + standoffs[ms].ToString("F1") + " m rejected by PoseClear (see rejection line above)");
-                    continue;
-                }
-                // PHASE 9 (Worker C): canopy-clearance gate — the camera
-                // must stand OUTSIDE the tree bounds + 1.5 m margin.
-                // A camera inside the fringe fills the frame with
-                // leaves no matter how clear the tractor sightline is.
-                if (canopyExclusion.Contains(cp))
-                {
-                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
-                        + standoffs[ms].ToString("F1") + " m canopy-BLOCKED (camera " + cp
-                        + " inside canopy exclusion " + canopyExclusion + ")");
-                    continue;
-                }
-                // FIXUP 3 (2026-12-05): village-interior gate — the
-                // camera must stay inside the village (|x|,|z| <= 20).
-                // The sun-side bearings point EAST, past the banyan into
-                // the jungle ring: CI run 47484470229 picked bearing
-                // 202.5 deg with the camera at (42.7, 2.2, 1.8) — 24 m
-                // east of the tree, deep among ring/far trees — and
-                // size-banyan.png came out as a wall of foreground
-                // foliage with Nilesh tiny, even though every projected
-                // -bounds assert passed (a bounds rect cannot see
-                // foreground foliage). The tree is at the east edge
-                // (19, 5), so west/south bearings from inside the
-                // village still frame it with sky behind; the crown may
-                // read backlit from the west, which the crown-luminance
-                // assert below verifies honestly.
-                if (Mathf.Abs(cp.x) > 20f || Mathf.Abs(cp.z) > 20f)
-                {
-                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
-                        + standoffs[ms].ToString("F1") + " m jungle-side (camera " + cp
-                        + " outside the village |20| boundary — foreground foliage, not a clean shot)");
-                    continue;
-                }
-                // PHASE 10 (Worker B): tractor sightline is a GATE now,
-                // not the score — maximising it picked the bad Phase 9
-                // pose (17.52 m clearance, trunk-slab frame).
-                float tractorClear = TractorSightlineClearance(cp, pp, tractorBounds, hasTractorBounds,
-                    tractorSphereC, tractorSphereR);
-                if (tractorClear <= 0.01f)
-                {
-                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
-                        + standoffs[ms].ToString("F1") + " m tractor-BLOCKED (sightline clearance "
-                        + tractorClear.ToString("F2") + " m)");
-                    continue;
-                }
-                // PHASE 10 (Worker B): framing score from the projected
-                // rects. The camera is moved to the candidate pose
-                // (transform only, no render) so WorldToScreenPoint
-                // measures the frame this pose would actually produce;
-                // the caller applies the winning pose afterwards, so
-                // leaving the camera at the last scored pose is
-                // harmless. Nilesh's box at the candidate is built
-                // from his live footprint (heroBounds.size) standing
-                // on pp — the same feet convention as `chest` above
-                // (pp is the ground point, chest 1.2 m above it).
-                // Score-only approximation: the assert below re-measures
-                // from his live rendered bounds after the pose lands.
-                cam.transform.position = cp;
-                cam.transform.LookAt(lt);
-                Rect treeRect, heroRect;
-                string why;
-                if (!TryProjectedPixelRect(cam, b, 960, 540, out treeRect, out why)
-                    || !TryProjectedPixelRect(cam,
-                        new Bounds(pp + new Vector3(0f, heroH * 0.5f, 0f),
-                            new Vector3(heroBounds.size.x, heroH, heroBounds.size.z)),
-                        960, 540, out heroRect, out why))
-                {
-                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
-                        + standoffs[ms].ToString("F1") + " m unprojectable (" + why + ")");
-                    continue;
-                }
-                float treeH = treeRect.height / 540f;
-                float topGap = 1f - treeRect.yMax / 540f;
-                float heroHfrac = heroRect.height / 540f;
-                bool heroInFrame = heroRect.xMin >= 0f && heroRect.yMin >= 0f
-                    && heroRect.xMax <= 960f && heroRect.yMax <= 540f;
-                float treeScore = 1f - Mathf.Clamp01(Mathf.Abs(treeH - 0.55f) / 0.35f);
-                float marginScore = Mathf.Clamp01(topGap / 0.15f);
-                float nileshScore = heroInFrame ? Mathf.Clamp01((heroHfrac - 0.08f) / 0.10f) : 0f;
-                float sunScore = sunDir == Vector3.zero
-                    ? 0.5f : (Vector3.Dot(dir, sunDir) + 1f) * 0.5f;
-                float score = 0.45f * treeScore + 0.30f * marginScore + 0.15f * nileshScore + 0.10f * sunScore;
-                Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
-                    + standoffs[ms].ToString("F1") + " m treeH " + treeH.ToString("F2")
-                    + " topGap " + topGap.ToString("F2") + " heroH " + heroHfrac.ToString("F2")
-                    + (heroInFrame ? "" : " HEROOFFFRAME") + " sun " + sunScore.ToString("F2")
-                    + " score " + score.ToString("F3"));
-                if (!found || score > bestScore)
-                {
-                    found = true;
-                    bestScore = score;
-                    bestStandoff = standoffs[ms];
-                    bestTreeH = treeH;
-                    bestTopGap = topGap;
-                    bestHeroH = heroHfrac;
-                    playerPos = pp;
-                    camPos = cp;
-                    lookTarget = lt;
-                    usedBearing = mb;
+                        + standoffs[ms].ToString("F1") + " m " + camTag + " treeH " + treeH.ToString("F2")
+                        + " topGap " + topGap.ToString("F2") + " heroH " + heroHfrac.ToString("F2")
+                        + (heroInFrame ? "" : " HEROOFFFRAME") + " sun " + sunScore.ToString("F2")
+                        + " score " + score.ToString("F3"));
+                    if (!found || score > bestScore)
+                    {
+                        found = true;
+                        bestScore = score;
+                        bestCamTag = camTag;
+                        bestStandoff = standoffs[ms];
+                        bestTreeH = treeH;
+                        bestTopGap = topGap;
+                        bestHeroH = heroHfrac;
+                        playerPos = pp;
+                        camPos = cp;
+                        lookTarget = lt;
+                        usedBearing = mb;
+                    }
                 }
             }
         }
         if (!found) return false;
         Debug.Log("[SizeCheck] banyan best pose: bearing " + (usedBearing * 22.5f).ToString("F1")
-            + " deg standoff " + bestStandoff.ToString("F1") + " m framing score "
+            + " deg " + bestCamTag + " standoff " + bestStandoff.ToString("F1") + " m framing score "
             + bestScore.ToString("F3") + " (treeH " + bestTreeH.ToString("F2")
             + " topGap " + bestTopGap.ToString("F2") + " heroH " + bestHeroH.ToString("F2")
             + ") player=" + playerPos + " cam=" + camPos);

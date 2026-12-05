@@ -1719,7 +1719,22 @@ public class FullRouteTest
         foreach (Vector3 c in candidates)
         {
             if (canMove != null && !(bool)canMove.Invoke(null, new object[] { c, 0.45f })) continue;
-            float score = FlatDist(c, monPos);
+            // FIXUP 7 (2026-12-05, CI run 47494308327): the hide spot
+            // MUST be >16 m from the monster. The game's lose-trail
+            // rule (MonsterKnock stage 3) only gives up after 4 s
+            // unsensed AND distance > 15 m — run 47494308327 picked
+            // (14, -14), only 12.8 m from the monster, so the timer
+            // could never fire; the monster walked to lastSeenPos (the
+            // hide spot, set during the chase's hearing window) and
+            // caught the player there (Health 66 -> 32 -> 0). 16 m is
+            // also outside the 14 m hearing range (CurrentSpeed > 5),
+            // so the monster cannot hear the player during the
+            // run-to-still speed decay either. Candidates under 16 m
+            // are skipped, not scored — if none passes, the test fails
+            // loudly below instead of hiding at an unhideable spot.
+            float monDist = FlatDist(c, monPos);
+            if (monDist <= 16f) continue;
+            float score = monDist;
             foreach (Vector3 np in npcPos) score = Mathf.Min(score, FlatDist(c, np));
             if (score > bestScore)
             {
@@ -1727,7 +1742,15 @@ public class FullRouteTest
                 best = c;
             }
         }
-        Debug.Log("[FullRouteTest] Hiding spot " + best + " (nearest threat " + bestScore.ToString("F1") + " m away)");
+        // FIXUP 7: no candidate is >16 m from the monster — the hide
+        // cannot be verified from this chase end state (the monster
+        // ended too central). Fail loudly: hiding is untestable here,
+        // not passed.
+        Assert.IsTrue(bestScore > 0f,
+            "[FullRouteTest] PickHidingSpot: no candidate is >16 m from the monster (monster at " + monPos
+            + ") — the lose-trail gate (>15 m) cannot be met from this chase end state, so hiding cannot be verified");
+        Debug.Log("[FullRouteTest] Hiding spot " + best + " (nearest threat " + bestScore.ToString("F1")
+            + " m away, monster " + FlatDist(best, monPos).ToString("F1") + " m away)");
         return best;
     }
 

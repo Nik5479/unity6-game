@@ -157,7 +157,7 @@ public class RainController : MonoBehaviour
         main.maxParticles = kMaxParticles;
         main.startLifetime = kLifetime;
         main.startSpeed = 0f;
-        main.startSize = 0.5f;
+        main.startSize = 0.4f; // FIXUP 7: was 0.5 — thinner drops, closer to the reel's streaks
         main.startColor = new Color(1f, 1f, 1f, 1f);
         main.simulationSpace = ParticleSystemSimulationSpace.World;
         main.gravityModifier = 0f;
@@ -188,8 +188,15 @@ public class RainController : MonoBehaviour
         // texture's _BaseMap was never set — see MakeStreakMaterial).
         // lengthScale 2.0 on a 0.5 m particle = ~1 m streaks;
         // velocityScale 0 keeps the length deterministic.
+        // FIXUP 7 (2026-12-05): longer, thinner streaks. The fixup-6
+        // rain-night.png shows soft ROUND blobs, not the reel's thin
+        // streaks — lengthScale 2.0 on a 0.5 m particle reads as a
+        // 2:1 blob at a glance, and the big soft ones are drops close
+        // to the camera. 3.0 x 0.4 m = 1.2 m long, 0.4 m wide (3:1).
+        // The RainPixels guard (bar 0.002, measured 0.052) has huge
+        // margin, so this cannot flip the test.
         renderer.renderMode = ParticleSystemRenderMode.Stretch;
-        renderer.lengthScale = 2.0f;
+        renderer.lengthScale = 3.0f;
         renderer.velocityScale = 0f;
         renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         renderer.receiveShadows = false;
