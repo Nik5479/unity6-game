@@ -319,10 +319,11 @@ public class AudioManager : MonoBehaviour
 
     // PHASE 9: AudioListener.volume is the master gain — it scales
     // ambience loops, 2D and 3D sources alike. 0 while muted.
+    // FIXUP 1: AudioListener.volume is STATIC — the instance access
+    // (listener.volume) was CS0176 and killed the whole CI build.
     private void ApplyMasterVolume()
     {
-        AudioListener listener = GetComponent<AudioListener>();
-        if (listener != null) listener.volume = m_muted ? 0f : m_masterVolume;
+        AudioListener.volume = m_muted ? 0f : m_masterVolume;
     }
 
     /// <summary>PHASE 9 test hook: true if the clip file loaded
