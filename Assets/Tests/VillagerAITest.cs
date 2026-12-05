@@ -49,7 +49,7 @@ public class VillagerAITest
 
     private GameObject m_player;
     private Component m_gm;
-    private Component m_pc;
+    private Behaviour m_pc;
     private Component m_torch;
     private Component m_cycle;
     private Component m_health; // null at HEAD (Worker A adds it)
@@ -531,7 +531,7 @@ public class VillagerAITest
             GameObject pl = GameObject.Find("Player");
             if (gm != null && pl != null && !GmBool(gm, "IsOver") && pl.GetComponent("PlayerController") != null)
             {
-                Component pc = pl.GetComponent("PlayerController") as Component;
+                Behaviour pc = pl.GetComponent("PlayerController") as Behaviour;
                 if (pc != null && pc.enabled)
                 {
                     RefreshRefs();
@@ -575,7 +575,7 @@ public class VillagerAITest
         Assert.IsNotNull(m_player, "Player not found in Main scene");
         m_gm = FindComponent("GameManager");
         Assert.IsNotNull(m_gm, "GameManager not found in Main scene");
-        m_pc = m_player.GetComponent("PlayerController") as Component;
+        m_pc = m_player.GetComponent("PlayerController") as Behaviour;
         Assert.IsNotNull(m_pc, "PlayerController not found on Player");
         m_torch = FindComponent("TorchController");
         m_cycle = FindComponent("DayNightCycle");
