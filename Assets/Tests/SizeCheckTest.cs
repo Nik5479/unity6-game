@@ -708,10 +708,21 @@ public class SizeCheckTest
         // Nilesh at ~70 px (above the 64.8 bar). The ground camera is
         // unchanged (eye-level, midpoint aim). Same gates, best score
         // wins; rejection lines name the camera config.
+        // FIXUP 9 (2026-12-05, CI run 47500869698 attempt 2): the mid
+        // camera moves CLOSER (8 m back -> 6 m back). The 8 m mid
+        // camera found a pose (bearing 0 deg, standoff 15.9 m, framing
+        // score 0.879, treeH 0.55, heroH 0.14) but the RENDERED Nilesh
+        // is only 52.3 px (< 64.8): the scoring's AABB-based heroH
+        // overestimates the rendered figure height by ~30% (0.14 of
+        // frame scored, 0.097 rendered), because the AABB projects
+        // taller than the foreshortened figure. At 6 m back the
+        // camera-to-player distance drops ~25%, pushing the rendered
+        // Nilesh to ~70 px. The 5 m height and the 60% aim are
+        // unchanged (the ray still ascends over House_2's roof).
         float[][] camConfigs = new float[][]
         {
             new float[] { 4.0f, 1.7f },   // ground: eye-level, midpoint aim
-            new float[] { 8.0f, 5.0f },   // mid: 5.5 m up, tree-60% aim
+            new float[] { 6.0f, 5.0f },   // mid: 5.5 m up, tree-60% aim
         };
         string bestCamTag = "";
         float[] standoffs = new float[] { clear, clear + 2.0f, clear + 4.0f, clear + 6.0f, clear + 8.0f,

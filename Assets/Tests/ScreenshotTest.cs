@@ -1229,13 +1229,33 @@ public class ScreenshotTest
         ring += SampleLum(tex, (int)(cx + rOff * 0.7071f), (int)(cy - rOff * 0.7071f));
         ring += SampleLum(tex, (int)(cx - rOff * 0.7071f), (int)(cy - rOff * 0.7071f));
         ring /= 4f;
-        float[] sky = new float[]
+        // FIXUP 9 (2026-12-05, CI run 47500869698 attempt 2): the
+        // 4-point sky median is NOT robust against rain — the night
+        // shots now have rain streaks across the whole frame, and a
+        // streak landing on 2 of the 4 single-pixel samples lifts the
+        // median (skyMed 0.180 -> 0.296 while the ring is unchanged
+        // at 0.359, so the halo assert failed on a rendering halo).
+        // Sample a grid over the top band (true sky, not the house
+        // walls at mid height), exclude a radius around the moon
+        // (disc + halo), and take the median — rain streaks cover a
+        // small fraction of the sky, so they cannot move a 15-point
+        // median. The +0.08 bar and the ring/disc measurements are
+        // unchanged.
+        System.Collections.Generic.List<float> skyList = new System.Collections.Generic.List<float>();
+        int[] skyXs = new int[] { 60, w / 4, w / 2, (3 * w) / 4, w - 60 };
+        int[] skyYs = new int[] { h - 40, h - 100, h - 160 };
+        foreach (int sx2 in skyXs)
         {
-            SampleLum(tex, 60, h - 60), SampleLum(tex, w - 60, h - 60),
-            SampleLum(tex, 60, h / 2), SampleLum(tex, w - 60, h / 2)
-        };
+            foreach (int sy2 in skyYs)
+            {
+                float mdx = sx2 - cx, mdy = sy2 - cy;
+                if (mdx * mdx + mdy * mdy < 150f * 150f) continue;
+                skyList.Add(SampleLum(tex, sx2, sy2));
+            }
+        }
+        float[] sky = skyList.ToArray();
         System.Array.Sort(sky);
-        float skyMed = (sky[1] + sky[2]) * 0.5f;
+        float skyMed = sky[sky.Length / 2];
         Debug.Log("[Test] MoonHaloPixels disc=" + disc.ToString("F3")
             + " ring=" + ring.ToString("F3") + " skyMed=" + skyMed.ToString("F3")
             + " discRpx=" + discR.ToString("F0") + " centre=(" + cx.ToString("F0") + "," + cy.ToString("F0") + ")");
