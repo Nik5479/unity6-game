@@ -2626,6 +2626,7 @@ public class VillageBuilder : MonoBehaviour
             const float doorW = 1.10f;
             const float doorH = 1.85f;
             BuildDoor(villageRoot, playerCenter, doorX, DoorSide.East, doorW, doorH, doorZ);
+            yield return BuildPlayerDoorModelAsync(villageRoot, playerCenter, doorX, doorW, doorH, doorZ);
             BuildHouseInterior(villageRoot, playerCenter, w, d);
             RegisterHouseDoorGap(wb, DoorSide.East, doorW, doorH, doorZ);
             // ROUND 8: door frame around the REAL opening (same wood
@@ -3138,6 +3139,174 @@ public class VillageBuilder : MonoBehaviour
         float outDir = (doorSide == DoorSide.East) ? 1f : -1f;
         front.transform.position = new Vector3(center.x + doorX + outDir * 2.0f, 0f, doorZ);
         doorFront = front.transform;
+    }
+
+    // PHASE 11 (2026-12-05): the Blender village door (SM_VillageDoor.glb,
+    // ~/workspace/blender-skills-eval/village-door/) replaces the
+    // primitive DoorPanel at the night-knock doorway. Behaviour is
+    // UNCHANGED: BuildDoor above still builds the hinge, the
+    // DoorController, the closed collision block and DoorFront exactly
+    // as before — this coroutine only swaps the VISIBLE geometry.
+    // Fit: the GLB is 1.14 m wide x 2.19 m tall x 0.12 m thick (frame
+    // outer; leaf 0.90 x 2.00) with the floor pivot at y=0 and the
+    // detailed front facing +Z in Unity (glTFast mirrors glTF -Z).
+    // GltfModelLoader.Normalize is UNIFORM scale only (ByWidth /
+    // ByHeight), so a ByHeight normalize CANNOT fit the 1.10 x 1.85 m
+    // opening (it would leave ~7 cm side gaps). The load below uses
+    // ByHeight 2.19 (== the model's own height, so the uniform factor
+    // is ~1.0) and the EXACT non-uniform fit is then applied from
+    // MEASURED world bounds, never from assumed numbers:
+    //   local X (width)  = doorW / measured world-Z size
+    //   local Y (height) = doorH / measured world-Y size
+    //   local Z (thickness) = 1.0
+    // (World Z is the width because the load yaw is 90 deg: model +X
+    // -> world -Z along the east wall, model +Z front -> world +X,
+    // outward.) The holder is then re-centred on the doorway from the
+    // re-measured bounds, so Normalize's ModelRoot shift and its ~1.0
+    // uniform factor are both absorbed by measuring, not assuming.
+    // Split: the three frame nodes (JambL/JambR/Lintel) stay STATIC
+    // under the village root; the other 17 nodes (5 planks, 2 bands,
+    // 6 studs, ring, latch, 2 chalk marks) are reparented under the
+    // existing "Door_Player" hinge with worldPositionStays, so the
+    // closed pose is exact and the hinge rotation swings the leaf.
+    // The hinge yaw is exactly 90 deg about Y, so the rotation +
+    // non-uniform scale decompose exactly (no shear). On load failure
+    // (missing file, build-deadline skip) the primitive panel stays
+    // visible — the game still works, the door just looks old.
+    private System.Collections.IEnumerator BuildPlayerDoorModelAsync(
+        Transform root, Vector3 center, float doorX, float doorW, float doorH, float doorZ)
+    {
+        GameObject hingeObj = GameObject.Find("Door_Player");
+        if (hingeObj == null)
+        {
+            Debug.LogWarning("[Village] Blender door skipped — Door_Player hinge not found");
+            yield break;
+        }
+        Transform hinge = hingeObj.transform;
+        // Doorway centre: the wall-face plane (x) at the real opening (z).
+        Vector3 doorCentre = new Vector3(center.x + doorX, 0f, doorZ);
+        GameObject door = null;
+        yield return GltfModelLoader.LoadModel(
+            "SM_VillageDoor.glb", root, "SM_VillageDoor",
+            doorCentre, 90f, 2.19f,
+            GltfModelLoader.NormalizeMode.ByHeight,
+            GltfModelLoader.ColliderMode.None, g => door = g);
+        if (door == null)
+        {
+            Debug.LogWarning("[Village] Blender door failed to load — keeping the primitive DoorPanel");
+            yield break;
+        }
+        Bounds b = GetWorldBounds(door);
+        if (b.size.x < 0.01f || b.size.y < 0.01f || b.size.z < 0.01f)
+        {
+            Debug.LogWarning("[Village] Blender door has degenerate bounds (" + b.size + ") — keeping the primitive DoorPanel");
+            Object.Destroy(door);
+            yield break;
+        }
+        Debug.Log("[Village] Blender door raw bounds: " + b.size + " (expect ~(0.12, 2.19, 1.14))");
+        float fitX = doorW / b.size.z;
+        float fitY = doorH / b.size.y;
+        door.transform.localScale = new Vector3(fitX, fitY, 1f);
+        // Re-measure and re-centre exactly: footprint centre on the
+        // doorway, base on the floor.
+        Bounds b2 = GetWorldBounds(door);
+        door.transform.position += new Vector3(
+            doorCentre.x - b2.center.x, -b2.min.y, doorCentre.z - b2.center.z);
+        Bounds b3 = GetWorldBounds(door);
+        if (Mathf.Abs(b3.size.z - doorW) > 0.02f || Mathf.Abs(b3.size.y - doorH) > 0.02f)
+        {
+            Debug.LogWarning("[Village] Blender door fit off-target: fitted " + b3.size
+                + " vs opening (" + doorW + " x " + doorH + ") — check the model");
+        }
+        // No colliders on the door, ever: the camera raycasts colliders
+        // and DoorController's closed block is the only collision.
+        // (ColliderMode.None already registers none and glTFast adds
+        // none — this sweep is defensive.)
+        Collider[] doorColliders = door.GetComponentsInChildren<Collider>(true);
+        foreach (Collider c in doorColliders) Object.Destroy(c);
+        if (doorColliders.Length > 0)
+            Debug.LogWarning("[Village] Blender door: destroyed " + doorColliders.Length + " unexpected collider(s)");
+        // Frame nodes stay STATIC under the village root at the doorway.
+        string[] frameNames = { "SM_VillageDoor_JambL", "SM_VillageDoor_JambR", "SM_VillageDoor_Lintel" };
+        int frameMoved = 0;
+        foreach (string frameName in frameNames)
+        {
+            Transform frameNode = FindDeep(door.transform, frameName);
+            if (frameNode == null)
+            {
+                Debug.LogWarning("[Village] Blender door: frame node missing: " + frameName);
+                continue;
+            }
+            frameNode.SetParent(root, true);
+            frameMoved++;
+        }
+        // Every remaining SM_VillageDoor_* node is leaf geometry: swing
+        // it with the hinge. (Collected first — reparenting while
+        // iterating the child list would mutate it.)
+        System.Collections.Generic.List<Transform> leafNodes = new System.Collections.Generic.List<Transform>();
+        CollectNamedDescendants(door.transform, "SM_VillageDoor_", leafNodes);
+        int leafMoved = 0;
+        foreach (Transform leaf in leafNodes)
+        {
+            if (leaf.name == "SM_VillageDoor_JambL" || leaf.name == "SM_VillageDoor_JambR"
+                || leaf.name == "SM_VillageDoor_Lintel") continue;
+            leaf.SetParent(hinge, true);
+            leafMoved++;
+        }
+        if (leafMoved != 17)
+            Debug.LogWarning("[Village] Blender door: expected 17 leaf nodes, moved " + leafMoved + " — check the model");
+        // Hide the primitive panel + handle — renderer OFF, NOT
+        // SetActive(false): AuditLogicTest B1 does
+        // GameObject.Find("DoorPanel") (active objects only) and reads
+        // the panel Renderer's world bounds, so deactivating the object
+        // would FAIL B1. A disabled renderer keeps the object findable
+        // and its bounds measurable while drawing nothing. (ColliderTest
+        // / AudioUITest / NavMeshEvalTest only use Door_Player +
+        // DoorController, which are untouched.)
+        Transform panelT = hinge.Find("DoorPanel");
+        if (panelT != null)
+        {
+            Renderer panelR = panelT.GetComponent<Renderer>();
+            if (panelR != null) panelR.enabled = false;
+        }
+        Transform handleT = hinge.Find("DoorHandle");
+        if (handleT != null)
+        {
+            Renderer handleR = handleT.GetComponent<Renderer>();
+            if (handleR != null) handleR.enabled = false;
+        }
+        Object.Destroy(door); // holder is empty now (ModelRoot only)
+        Debug.Log("[Village] Blender door wired: frame " + frameMoved + "/3 static, leaf "
+            + leafMoved + " nodes under Door_Player hinge, fitted " + b3.size
+            + " at doorway (" + doorCentre.x.ToString("F2") + ", " + doorZ.ToString("F2") + ")");
+    }
+
+    // Recursive name search under a loaded model (glTFast nests the
+    // scene nodes under Normalize's "ModelRoot" wrapper, so a flat
+    // Transform.Find cannot see them).
+    private static Transform FindDeep(Transform root, string name)
+    {
+        if (root == null) return null;
+        foreach (Transform child in root)
+        {
+            if (child.name == name) return child;
+            Transform found = FindDeep(child, name);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    // Every descendant (not the root itself) whose name starts with the
+    // prefix — used to collect the Blender door leaf nodes.
+    private static void CollectNamedDescendants(Transform root, string prefix,
+        System.Collections.Generic.List<Transform> outList)
+    {
+        if (root == null) return;
+        foreach (Transform child in root)
+        {
+            if (child.name.StartsWith(prefix, System.StringComparison.Ordinal)) outList.Add(child);
+            CollectNamedDescendants(child, prefix, outList);
+        }
     }
 
     // A hanging-lamp part must never block the player/camera (Unity

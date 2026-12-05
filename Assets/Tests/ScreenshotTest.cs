@@ -1142,7 +1142,53 @@ public class ScreenshotTest
         cam.transform.rotation = savedRot;
         if (followRain != null) followRain.enabled = true;
 
-        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20 + " | " + shotTorch + " | " + shotTorchOff + " | " + shotRain + " | " + shotRainOff);
+        // PHASE 11 (Blender door), shot 24: door-night — the Blender
+        // village door at the night-knock moment: CLOSED, from the front
+        // (east), moonlight + HutDoorLight spill on the planks, bands
+        // and ring handle. The cycle is already at night here and the
+        // rain is ON (left on above) — the shot renders the real night
+        // state, rain included, so it is the eye-check for the door
+        // wiring. The door is OPEN after shots 11/12, so close it
+        // through the DoorController (reflection, like the other door
+        // reads here) and wait for the swing before framing. The test
+        // ends right after this shot, so the closed state leaks nowhere.
+        GameObject doorNightObj = GameObject.Find("Door_Player");
+        Assert.IsNotNull(doorNightObj, "Door-night shot: Door_Player not found");
+        Component dcNight = doorNightObj.GetComponent("DoorController") as Component;
+        Assert.IsNotNull(dcNight, "Door-night shot: DoorController not found");
+        System.Type dcNightType = dcNight.GetType();
+        MethodInfo setOpenNight = dcNightType.GetMethod("SetOpen");
+        Assert.IsNotNull(setOpenNight, "Door-night shot: DoorController.SetOpen missing — cannot close the door for the shot");
+        setOpenNight.Invoke(dcNight, new object[] { false });
+        yield return new WaitForSeconds(1.5f);
+        Assert.IsFalse((bool)dcNightType.GetProperty("IsOpen").GetValue(dcNight, null),
+            "Door-night shot: door did NOT close (IsOpen stayed true) — the shot would show the interior, not the door face");
+        Vector3 doorNightCenter = (Vector3)dcNightType.GetProperty("DoorCenter").GetValue(dcNight, null);
+        Behaviour followDoorNight = cam.GetComponent("CameraFollow") as Behaviour;
+        if (followDoorNight != null) followDoorNight.enabled = false;
+        // Same east-front vantage as shot 11 (proven clear), closer:
+        // 3.5 m out, 1.7 m high — the 1.10 x 1.85 m door fills the frame
+        // with the wood frame posts around it.
+        cam.transform.position = new Vector3(doorNightCenter.x + 3.5f, 1.7f, doorNightCenter.z);
+        cam.transform.LookAt(new Vector3(doorNightCenter.x, 1.0f, doorNightCenter.z));
+        yield return null;
+        string shotDoorNight = RenderScreenshot(cam, "door-night.png", 1280, 720);
+        // Log-only door visibility measurement (no hard assert — no
+        // Unity on this VM to calibrate the bar, and the shot itself is
+        // the eye-check): median luminance of a 5x5 grid over the
+        // projected door face, plus whether the Blender leaf nodes are
+        // present. Median, not mean (fixup-10 lesson): a rain streak can
+        // lift 1-2 samples and the median ignores it; the samples sit
+        // on the door face, far from the moon, so the halo cannot reach
+        // them either.
+        LogDoorNightPixels(shotDoorNight, cam, doorNightCenter);
+        cam.transform.position = savedPos;
+        cam.transform.rotation = savedRot;
+        if (followDoorNight != null) followDoorNight.enabled = true;
+        Assert.IsNotNull(shotDoorNight, "Screenshot 24 (door night) failed to render");
+        Assert.IsTrue(File.Exists(shotDoorNight), "Screenshot 24 file missing: " + shotDoorNight);
+
+        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20 + " | " + shotTorch + " | " + shotTorchOff + " | " + shotRain + " | " + shotRainOff + " | " + shotDoorNight);
         yield return null;
     }
 
@@ -1265,6 +1311,66 @@ public class ScreenshotTest
         Object.Destroy(tex);
         Assert.IsTrue(disc > 0.4f, "Moon disc not bright in halo shot (disc=" + disc.ToString("F3") + ")");
         Assert.IsTrue(ring > skyMed + 0.08f, "Moon halo NOT rendering: ring=" + ring.ToString("F3") + " sky=" + skyMed.ToString("F3"));
+    }
+
+    // PHASE 11: door-night visibility measurement (LOG ONLY — the
+    // shot is the eye-check; the number is for the CI log so the first
+    // run calibrates what "lit" means for this face at night). Reports
+    // whether the Blender leaf nodes are present (Plank1 found =
+    // Blender door wired; absent = primitive fallback panel) and the
+    // median luminance of a 5x5 grid over the middle 60% of the
+    // projected door face. The door is ~1.10 m wide x 1.85 m tall at
+    // ~3.5 m, roughly 250 x 355 px in the 1280x720 frame, so the grid
+    // spans +/-75 px horizontally and +/-110 px vertically around the
+    // projected door centre — clear of the frame posts and the wall
+    // edge. Median, not mean: rain-robust (fixup-10 lesson).
+    private void LogDoorNightPixels(string pngPath, Camera cam, Vector3 doorCenter)
+    {
+        GameObject leaf = GameObject.Find("SM_VillageDoor_Plank1");
+        Debug.Log("[Test] DoorNight leaf=" + (leaf != null ? "BLENDER (Plank1 found)" : "PRIMITIVE FALLBACK (no Blender leaf nodes)")
+            + " doorCentre=" + doorCenter);
+        if (pngPath == null)
+        {
+            Debug.Log("[Test] DoorNightPixels: no shot to sample");
+            return;
+        }
+        byte[] bytes = File.ReadAllBytes(pngPath);
+        Texture2D tex = new Texture2D(2, 2);
+        if (!tex.LoadImage(bytes))
+        {
+            Debug.LogWarning("[Test] DoorNightPixels: could not load " + pngPath);
+            return;
+        }
+        int w = tex.width, h = tex.height;
+        Vector3 sp = cam.WorldToScreenPoint(new Vector3(doorCenter.x, 1.0f, doorCenter.z));
+        if (sp.z <= 0f)
+        {
+            Debug.LogWarning("[Test] DoorNightPixels: door centre behind camera");
+            Object.Destroy(tex);
+            return;
+        }
+        // WorldToScreenPoint returns SCREEN pixels (headless CI:
+        // 640x480) — scale into texture pixels (1280x720), same
+        // fixup as AssertMoonHaloPixels.
+        float sx = (float)w / cam.pixelWidth;
+        float sy = (float)h / cam.pixelHeight;
+        float cx = sp.x * sx, cy = sp.y * sy;
+        System.Collections.Generic.List<float> samples = new System.Collections.Generic.List<float>();
+        int[] dxs = { -75, -37, 0, 37, 75 };
+        int[] dys = { -110, -55, 0, 55, 110 };
+        foreach (int dx in dxs)
+        {
+            foreach (int dy in dys)
+            {
+                samples.Add(SampleLum(tex, (int)(cx + dx), (int)(cy + dy)));
+            }
+        }
+        samples.Sort();
+        float med = samples[samples.Count / 2];
+        Debug.Log("[Test] DoorNightPixels medianLum=" + med.ToString("F3")
+            + " min=" + samples[0].ToString("F3") + " max=" + samples[samples.Count - 1].ToString("F3")
+            + " centre=(" + cx.ToString("F0") + "," + cy.ToString("F0") + ") n=" + samples.Count);
+        Object.Destroy(tex);
     }
 
     private float SampleLum(Texture2D tex, int x, int y)
