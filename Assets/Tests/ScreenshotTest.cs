@@ -1166,11 +1166,38 @@ public class ScreenshotTest
         Vector3 doorNightCenter = (Vector3)dcNightType.GetProperty("DoorCenter").GetValue(dcNight, null);
         Behaviour followDoorNight = cam.GetComponent("CameraFollow") as Behaviour;
         if (followDoorNight != null) followDoorNight.enabled = false;
+        // FIXUP 1 (Phase 11 completion): the first door-night shot was
+        // too dim to judge the door (medianLum 0.191; planks/bands/ring
+        // unreadable) and too wide (door ~250 px tall, roof dominating).
+        // Two changes, both inside this shot only: (a) the torch ON —
+        // same reflection pattern as shot 22, battery full first, IsOn
+        // asserted — the torch is a spotlight on the camera, so at this
+        // range its warm pool lands on the door face; (b) camera closer,
+        // 2.2 m out at 1.5 m high, aiming at 1.1 m — the door fills the
+        // frame. Torch restored to OFF afterwards (test ends here).
+        Component torchDoor = null;
+        Component gmDoor = FindComponent("GameManager");
+        if (gmDoor != null)
+        {
+            FieldInfo torchDoorField = gmDoor.GetType().GetField("torch");
+            if (torchDoorField != null) torchDoor = torchDoorField.GetValue(gmDoor) as Component;
+        }
+        Assert.IsNotNull(torchDoor, "Door-night shot: GameManager.torch is null — cannot light the door for the shot");
+        MethodInfo torchDoorSetBattery = torchDoor.GetType().GetMethod("SetBatteryLevel");
+        Assert.IsNotNull(torchDoorSetBattery, "Door-night shot: TorchController.SetBatteryLevel(float) missing");
+        torchDoorSetBattery.Invoke(torchDoor, new object[] { 100f });
+        PropertyInfo torchDoorIsOn = torchDoor.GetType().GetProperty("IsOn");
+        Assert.IsNotNull(torchDoorIsOn, "Door-night shot: TorchController.IsOn property missing");
+        MethodInfo torchDoorToggle = torchDoor.GetType().GetMethod("Toggle");
+        Assert.IsNotNull(torchDoorToggle, "Door-night shot: TorchController.Toggle() missing");
+        if (!(bool)torchDoorIsOn.GetValue(torchDoor, null)) torchDoorToggle.Invoke(torchDoor, null);
+        Assert.IsTrue((bool)torchDoorIsOn.GetValue(torchDoor, null),
+            "Door-night shot: torch did NOT switch on — leaving the shot out, see the log");
         // Same east-front vantage as shot 11 (proven clear), closer:
-        // 3.5 m out, 1.7 m high — the 1.10 x 1.85 m door fills the frame
+        // 2.2 m out, 1.5 m high — the 1.10 x 1.85 m door fills the frame
         // with the wood frame posts around it.
-        cam.transform.position = new Vector3(doorNightCenter.x + 3.5f, 1.7f, doorNightCenter.z);
-        cam.transform.LookAt(new Vector3(doorNightCenter.x, 1.0f, doorNightCenter.z));
+        cam.transform.position = new Vector3(doorNightCenter.x + 2.2f, 1.5f, doorNightCenter.z);
+        cam.transform.LookAt(new Vector3(doorNightCenter.x, 1.1f, doorNightCenter.z));
         yield return null;
         string shotDoorNight = RenderScreenshot(cam, "door-night.png", 1280, 720);
         // Log-only door visibility measurement (no hard assert — no
@@ -1182,6 +1209,7 @@ public class ScreenshotTest
         // on the door face, far from the moon, so the halo cannot reach
         // them either.
         LogDoorNightPixels(shotDoorNight, cam, doorNightCenter);
+        if ((bool)torchDoorIsOn.GetValue(torchDoor, null)) torchDoorToggle.Invoke(torchDoor, null);
         cam.transform.position = savedPos;
         cam.transform.rotation = savedRot;
         if (followDoorNight != null) followDoorNight.enabled = true;
