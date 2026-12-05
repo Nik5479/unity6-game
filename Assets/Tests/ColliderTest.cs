@@ -220,18 +220,43 @@ public class ColliderTest
             Assert.IsTrue(statAtHer,
                 "Static CanMoveTo at Meera's position is FALSE — she is registered as a wall, not a soft blocker");
 
-            // Drive into her from 1.5 m east. She must stop the player at
+            // Drive into her from 1.5 m away. She must stop the player at
             // ~0.9 m (0.45 + 0.45); he must never reach her centre.
-            player.transform.position = new Vector3(meeraPos.x + 1.5f, 0.5f, meeraPos.z);
+            // FIXUP 3 (2026-12-05): the start spot is PROBED, not fixed.
+            // NPCs/animals wander during the static phase before this one,
+            // and a wanderer can stand on the fixed east spot — CI run
+            // 47484470229 failed the guard below for exactly that (no
+            // Phase 10 change moved any NPC; spawns + NpcRoutine are
+            // identical to Phase 9). Try 8 offsets around Meera (E/W/N/S
+            // at 1.5 m, then at 2.0 m) and drive from the first free one;
+            // the drive direction is computed from the actual start, so
+            // any offset proves the same block. Fail loudly only if ALL
+            // eight are occupied — that would mean the area is genuinely
+            // crowded, not one unlucky wanderer.
+            Vector3 startPos = Vector3.zero;
+            bool startFree = false;
+            Vector3[] startOffsets = new Vector3[]
+            {
+                new Vector3(1.5f, 0f, 0f), new Vector3(-1.5f, 0f, 0f),
+                new Vector3(0f, 0f, 1.5f), new Vector3(0f, 0f, -1.5f),
+                new Vector3(2.0f, 0f, 0f), new Vector3(-2.0f, 0f, 0f),
+                new Vector3(0f, 0f, 2.0f), new Vector3(0f, 0f, -2.0f),
+            };
+            foreach (Vector3 off in startOffsets)
+            {
+                Vector3 cand = new Vector3(meeraPos.x + off.x, 0.5f, meeraPos.z + off.z);
+                player.transform.position = cand;
+                yield return null;
+                bool dynAtCand = (bool)canMoveToDynamic.Invoke(null,
+                    new object[] { new Vector3(cand.x, 0.5f, cand.z), 0.45f, null });
+                if (dynAtCand) { startPos = cand; startFree = true; break; }
+            }
+            Assert.IsTrue(startFree,
+                "All 8 drive-start spots around Meera are blocked by other dynamic blockers — the area is crowded, not a Meera proof");
+            Debug.Log("[ColliderTest] Drive start: " + startPos + " (Meera at " + meeraPos + ")");
+            player.transform.position = startPos;
             yield return null;
             yield return null;
-            // Guard: the player must not be trapped at the start (inside
-            // another blocker). If this fails the test spot is bad — the
-            // drive would read as "failed" instead of proving the block.
-            bool dynAtStart = (bool)canMoveToDynamic.Invoke(null,
-                new object[] { new Vector3(player.transform.position.x, 0.5f, player.transform.position.z), 0.45f, null });
-            Assert.IsTrue(dynAtStart,
-                "Player start position is already blocked by another dynamic blocker — the test spot is occupied, not a Meera proof");
             FieldInfo moveField = pc.GetType().GetField("moveInput");
             Assert.IsNotNull(moveField, "moveInput field missing for dynamic-blocker drive");
             float yaw = cam.transform.eulerAngles.y * Mathf.Deg2Rad;

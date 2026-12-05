@@ -75,7 +75,12 @@ public class RainNightTest
         Assert.IsNotNull(maxProp, "RainController.MaxParticles missing");
         int maxParticles = (int)maxProp.GetValue(rainComp, null);
         Assert.AreEqual(600, maxParticles, "Rain particle budget is not 600 (got " + maxParticles + ")");
-        ParticleSystem ps = rainComp.GetComponent<ParticleSystem>();
+        // The ParticleSystem lives on the "RainParticles" CHILD
+        // GameObject (RainController.BuildSystem) — GetComponent on the
+        // controller itself is always null. GetComponentInChildren is
+        // the correct lookup; the old call failed CI run 47484470229
+        // even though the system existed.
+        ParticleSystem ps = rainComp.GetComponentInChildren<ParticleSystem>();
         Assert.IsNotNull(ps, "RainController has no ParticleSystem child — the rain effect was not built");
 
         // (1) DAY: no rain falling, no particles alive.

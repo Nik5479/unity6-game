@@ -298,6 +298,24 @@ public class FullRouteTest
         SetPlayerStill();
         yield return null;
         Assert.IsNotNull(m_ui, "[FullRouteTest] MobileControls not found — cannot check the subtitle queue");
+        // FIXUP 3 (2026-12-05): wait out the intro subtitle sequence
+        // before starting ROUTE-A. VillageBuilder.IntroSequence plays
+        // four 4 s lines back-to-back (0.8 s + 3x4.2 s + 4 s = 17.4 s
+        // from the core gate; MissionsStarted fires at +0.8 s, so up to
+        // 16.6 s of intro can remain when this check starts) and every
+        // line goes through the SAME FIFO queue — CI run 47484470229
+        // failed here because the intro's third line ("Shaam hote hi
+        // gaon darwaze band kar leta hai.") landed in the queue behind
+        // ROUTE-B and showed instead of the expected clear. The queue
+        // worked correctly (nothing dropped); the test just raced the
+        // intro. 20 s of scaled time covers the whole intro with margin
+        // (timeScale is 2 here, so ~10 s real). Then guard: the line
+        // must actually be empty before ROUTE-A goes in.
+        yield return new WaitForSeconds(20f);
+        string preLine = ReadUiText("subtitleText");
+        Assert.AreEqual("", preLine,
+            "[FullRouteTest] Subtitle line is not empty before the FIFO check (still \"" + preLine
+            + "\") — the intro sequence (or another game subtitle) is still feeding the queue; the check cannot start clean");
         InvokeGmShowSubtitle("ROUTE-A", 2f);
         InvokeGmShowSubtitle("ROUTE-B", 2f);
         yield return null;

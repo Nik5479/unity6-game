@@ -730,6 +730,27 @@ public class SizeCheckTest
                         + " inside canopy exclusion " + canopyExclusion + ")");
                     continue;
                 }
+                // FIXUP 3 (2026-12-05): village-interior gate — the
+                // camera must stay inside the village (|x|,|z| <= 20).
+                // The sun-side bearings point EAST, past the banyan into
+                // the jungle ring: CI run 47484470229 picked bearing
+                // 202.5 deg with the camera at (42.7, 2.2, 1.8) — 24 m
+                // east of the tree, deep among ring/far trees — and
+                // size-banyan.png came out as a wall of foreground
+                // foliage with Nilesh tiny, even though every projected
+                // -bounds assert passed (a bounds rect cannot see
+                // foreground foliage). The tree is at the east edge
+                // (19, 5), so west/south bearings from inside the
+                // village still frame it with sky behind; the crown may
+                // read backlit from the west, which the crown-luminance
+                // assert below verifies honestly.
+                if (Mathf.Abs(cp.x) > 20f || Mathf.Abs(cp.z) > 20f)
+                {
+                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                        + standoffs[ms].ToString("F1") + " m jungle-side (camera " + cp
+                        + " outside the village |20| boundary — foreground foliage, not a clean shot)");
+                    continue;
+                }
                 // PHASE 10 (Worker B): tractor sightline is a GATE now,
                 // not the score — maximising it picked the bad Phase 9
                 // pose (17.52 m clearance, trunk-slab frame).
