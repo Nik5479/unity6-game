@@ -243,6 +243,20 @@ public class AudioUITest
         m_player.transform.position = new Vector3(0f, 0.5f, 0f);
         yield return null;
         yield return null;
+        // Clean slate (fixup 2, 2026-12-05): the player spawns near the
+        // door, so the one-shot HAND prompt ("HAND dabao — darwaza
+        // kholo", 3 s) can already be showing when this test starts — on
+        // CI run 47474759105 it swallowed LINE_A into the queue, so
+        // SubtitleQueueCount read 3 instead of 2. ShowSubtitleNow
+        // clears the stale line AND the queue; the FIFO assertions
+        // below are unchanged (test isolation, not a loosened bar).
+        // The latch (doorPromptShown) means the prompt cannot refire
+        // after this, and the player sits at the chowk, far from the
+        // door, so nothing else writes a subtitle during the test.
+        MethodInfo showNow = RequireUiMethod("ShowSubtitleNow",
+            new System.Type[] { typeof(string), typeof(float) });
+        showNow.Invoke(m_ui, new object[] { "", 0f });
+        yield return null;
         MethodInfo show = RequireUiMethod("ShowSubtitle",
             new System.Type[] { typeof(string), typeof(float) });
         show.Invoke(m_ui, new object[] { "LINE_A", 0.5f });

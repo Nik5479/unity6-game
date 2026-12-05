@@ -24,25 +24,23 @@ using UnityEngine;
 ///
 /// Attached by VillageBuilder to Villager_Man, Meera and Pujari only —
 /// NOT Mukhiya (unrigged, idleOnly, no Animation component).
-/// PHASE 9 (Worker C) — MEERA REMAP: MeeraWalk / MeeraRun are the
-/// NileshWalk / NileshRun curves with the curve-path .fbx hash rewritten
-/// from Nilesh's (803b21a9) to Meera's (c4fe5462); same bone names, same
-/// hierarchy, so the curves resolve on her rig (verified by parsing her
-/// .glb node tree + a byte-safe rewrite — see remap_meera.py). Meera
-/// uses the Meera clips, everyone else keeps the Nilesh clips. Pujari
-/// is deliberately NOT remapped (different bone numbering — a path
-/// rewrite cannot work; documented idle+bob fallback stays). PROOF is
-/// the existing WalkClipBinds measurement in CI: Meera's LeftUpLeg swing
-/// must EXCEED her embedded-idle ceiling (2.52 deg max) by a clear
-/// margin — if it does not, REVERT this wiring (keep the fallback).
+///
+/// PHASE 9 MEERA REMAP — ATTEMPTED AND REVERTED (fixup 2, 2026-12-05):
+/// Worker C rewrote the NileshWalk/Run curve-path .fbx hash to Meera's
+/// (803b21a9 -> c4fe5462) and wired Meera to MeeraWalk/MeeraRun. CI
+/// (run 47474759105, WalkClipBinds) measured Meera's LeftUpLeg swing at
+/// 0.73 deg — BELOW her 2.52 deg embedded-idle ceiling, i.e. the clip
+/// did NOT bind: the remapped paths still carry Nilesh's .fbx hash, so
+/// no curve resolves on her hierarchy. Per the Phase 9 remap gate the
+/// wiring is reverted here and the MeeraWalk/MeeraRun .anim files are
+/// deleted from Resources; Meera stays on the documented idle+bob
+/// fallback. Do NOT re-wire a remap without a CI WalkClipBinds number
+/// above her idle ceiling. (Villager_Man 15.14 deg binds fine.)
 /// </summary>
 public class NpcWalkAnimator : MonoBehaviour
 {
     private Animation anim;
     private string current = "";
-    // PHASE 9 (Worker C): clip actually selected in Update — "MeeraWalk"
-    // on Meera, "NileshWalk" everywhere else (set in Start).
-    private string walkClipName = "NileshWalk";
     private string idleName;
     private bool hasIdle;
     private bool hasWalk;
@@ -71,16 +69,10 @@ public class NpcWalkAnimator : MonoBehaviour
             idleName = anim.clip.name;
             hasIdle = true;
         }
-        // PHASE 9 (Worker C): Meera gets her remapped clips (see the
-        // class comment); every other NPC keeps the Nilesh clips.
-        // A missing Meera clip disables this component exactly like a
-        // missing Nilesh clip (idle + bob fallback, same as today).
-        walkClipName = gameObject.name == "Meera" ? "MeeraWalk" : "NileshWalk";
-        string runClipName = gameObject.name == "Meera" ? "MeeraRun" : "NileshRun";
-        AddClip(walkClipName);
-        AddClip(runClipName);
-        hasWalk = SetLoop(walkClipName);
-        SetLoop(runClipName);
+        AddClip("NileshWalk");
+        AddClip("NileshRun");
+        hasWalk = SetLoop("NileshWalk");
+        SetLoop("NileshRun");
         if (!hasWalk)
         {
             // The remapped walk clip is missing from Resources — without
@@ -133,7 +125,7 @@ public class NpcWalkAnimator : MonoBehaviour
         // shamble at 3.8 m/s plays Walk at the 1.5x clamp, so the feet
         // will slide somewhat at full shamble — accepted, spec'd
         // behaviour, not a bug in this component.
-        string want = (speedSmooth > 0.4f) ? walkClipName : (hasIdle ? idleName : "");
+        string want = (speedSmooth > 0.4f) ? "NileshWalk" : (hasIdle ? idleName : "");
         if (want != current)
         {
             if (want == "")
@@ -153,9 +145,9 @@ public class NpcWalkAnimator : MonoBehaviour
         // Match the clip's playback speed to the ground speed so the
         // feet don't slide. Walk base speed 1.75 m/s, measured from the
         // committed clip (same value NileshAnimator uses).
-        if (current == walkClipName)
+        if (current == "NileshWalk")
         {
-            AnimationState st = anim[walkClipName];
+            AnimationState st = anim["NileshWalk"];
             if (st != null)
             {
                 st.speed = Mathf.Clamp(speedSmooth / 1.75f, 0.35f, 1.5f);
