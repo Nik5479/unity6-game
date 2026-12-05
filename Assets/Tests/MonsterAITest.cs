@@ -62,6 +62,11 @@ public class MonsterAITest
     private Component m_cycle;
     private Component m_health; // null at HEAD (Worker A adds it)
 
+    // FIXUP 2 (HidingWorks): the sight lane picked by PickSightLane()
+    // for this run. RepostMonster re-posts to THIS lane, never a
+    // hardcoded x — hardcoding x=2 is what failed run 47465575001.
+    private float m_hidingLaneX = 2f;
+
     // ------------------------------------------------------------------
     // 1. ChaseCatchesRunner
     // ------------------------------------------------------------------
@@ -518,20 +523,29 @@ public class MonsterAITest
     // ------------------------------------------------------------------
     // 5. HidingWorks
     // ------------------------------------------------------------------
-    // Monster posted at (2,0) facing north (+z), player at (2,12) — 12 m.
+    // Monster posted at (laneX,0) facing north (+z), player at (laneX,12) — 12 m.
     // Crouched + still + torch off: NOT sensed (crouch sight 8 m) — no
     // chase within 10 s. Same player standing: chased (sight 20 m).
-    // FIXUP 1: the lane is x=2, NOT x=0. The x=0 lane runs past
-    // Haystack_1 at (0.5, 12.5) — its registered block is
-    // x[-0.1, 1.1] z[11.9, 13.1] (VillageBuilder.BuildHaystack) — so the
-    // player at (0, 12) stands 0.14 m from the haystack and
-    // HasLineOfSight's 0.45 m probes read the sightline as blocked: a
-    // STANDING player at 12 m was never sensed, and the crouch half
-    // passed only vacuously. The x=2 lane is genuinely open (nearest
-    // blocks: House_2 west wall x=3.22, 1.2 m east; Haystack_1, 0.9 m
-    // west of the player; Charpai_2 has no collider; the horse at (2, 5)
-    // loads with ColliderMode.None and the sight check is static-only).
-    // 12 m / 20 m sight / 10 s are unchanged — only the lane moved.
+    // FIXUP 2: the lane is PICKED, not guessed. Fixup 1 moved the lane
+    // x=0 -> x=2 blaming Haystack_1 at (0.5, 12.5) — and the x=2 lane
+    // fails IDENTICALLY (run 47465575001, same message, same line 596),
+    // so that theory is dead as the sole cause. The handpump at (1.5, 9)
+    // sits 0.5 m from the x=2 sightline and is the prime suspect — its
+    // FullBounds block only needs a 0.05 m half-width for the 0.45 m
+    // probes to graze it — but that is UNVERIFIED from the log, and no
+    // more lanes are guessed: PickSightLane() probes every candidate
+    // lane (x in {-6,-4,-2,0,2,4,6}, monster (x,0), player (x,12))
+    // with the REAL VillagePathfinder.HasLineOfSight (reflection, the
+    // same 0.45 m call CanSensePlayer uses) and takes the first clear
+    // one, logging every lane's verdict. Hand-computed expectation:
+    // x=-2 is the first clear lane (the matka kills x=-4, the player
+    // house kills x=-6, Haystack_1 kills x=0, the handpump grazes x=2,
+    // House_2 swallows x=4 and x=6) — but the probe, not this comment,
+    // decides. If NO lane clears, the test FAILS LOUDLY naming that,
+    // instead of passing the crouch half vacuously on a dead sightline
+    // (which is what happened twice: x=0, then x=2).
+    // 12 m / 20 m sight / 10 s are unchanged — only the lane selection
+    // changed. RepostMonster re-posts to the CHOSEN lane.
     // The monster is re-posted every frame while stage 1/2 so the 12 m
     // geometry stays fixed (otherwise it walks to the door and closes
     // the distance, which would sense the player for the wrong reason).
@@ -549,9 +563,12 @@ public class MonsterAITest
         Transform mon = MonsterTransform();
         Assert.IsNotNull(mon, "MonsterKnock.monster transform is null — cannot post the monster");
         mon.gameObject.SetActive(true);
-        mon.position = new Vector3(2f, mon.position.y, 0f);
+        // FIXUP 2: pick the lane by probing, never hardcode it.
+        float laneX = PickSightLane();
+        m_hidingLaneX = laneX;
+        mon.position = new Vector3(laneX, mon.position.y, 0f);
         mon.rotation = Quaternion.Euler(0f, 0f, 0f); // forward +z, at the player
-        TeleportPlayer(new Vector3(2f, 0.5f, 12f));
+        TeleportPlayer(new Vector3(laneX, 0.5f, 12f));
         SetPlayerStill();
         SetCrouch(true);
         InvokeMonster("BeginNight");
@@ -594,8 +611,10 @@ public class MonsterAITest
             if (MonsterChasing() || MonsterStage() == 3) chased = true;
         }
         Assert.IsTrue(chased,
-            "Standing player at 12 m was NOT chased within 10 s — the monster should sense a standing player at 12 m (sight 20 m)");
-        Debug.Log("[MonsterAITest] HidingWorks PASS: crouched at 12 m not sensed in 10 s, standing at 12 m chased"
+            "Standing player at 12 m was NOT chased within 10 s (lane x=" + laneX.ToString("F0")
+            + ") — the monster should sense a standing player at 12 m (sight 20 m)");
+        Debug.Log("[MonsterAITest] HidingWorks PASS: lane x=" + laneX.ToString("F0")
+            + ", crouched at 12 m not sensed in 10 s, standing at 12 m chased"
             + (probe.HasValue ? " (CanSensePlayer probe: crouched=false)" : " (no CanSensePlayer probe)"));
     }
 
@@ -1047,15 +1066,62 @@ public class MonsterAITest
         }
     }
 
-    // Hold the monster at its (2,0) post, facing the player, while the
-    // night is in stage 1/2 — the HidingWorks geometry guard.
+    // Hold the monster at its (laneX,0) post, facing the player, while the
+    // night is in stage 1/2 — the HidingWorks geometry guard. FIXUP 2:
+    // re-posts to the CHOSEN lane (m_hidingLaneX, set by PickSightLane),
+    // never a hardcoded x.
     private void RepostMonster(Transform mon)
     {
         int st = MonsterStage();
         if (st == 1 || st == 2)
         {
-            mon.position = new Vector3(2f, mon.position.y, 0f);
+            mon.position = new Vector3(m_hidingLaneX, mon.position.y, 0f);
             mon.rotation = Quaternion.Euler(0f, 0f, 0f);
+        }
+    }
+
+    // FIXUP 2 — self-validating sight lane for HidingWorks. Probes each
+    // candidate lane with the REAL VillagePathfinder.HasLineOfSight
+    // (reflection, 0.45 m — the exact call MonsterKnock.CanSensePlayer
+    // makes), monster at (x,0), player at (x,12). Returns the first
+    // lane whose sightline is clear and logs every lane's verdict, so
+    // the CI log shows which lanes are dead and why the test picked the
+    // one it did. FAILS LOUDLY when no lane clears: a blocked lane can
+    // never again pass the crouch half vacuously.
+    private float PickSightLane()
+    {
+        float[] lanes = new float[] { -6f, -4f, -2f, 0f, 2f, 4f, 6f };
+        foreach (float x in lanes)
+        {
+            bool clear = HasLineOfSight(new Vector3(x, 0.5f, 0f), new Vector3(x, 0.5f, 12f));
+            Debug.Log("[MonsterAITest] Hiding lane x=" + x.ToString("F0") + " sight=" + (clear ? "CLEAR" : "BLOCKED"));
+            if (clear) return x;
+        }
+        Assert.Fail("No clear 12 m sight lane for HidingWorks (x in {-6,-4,-2,0,2,4,6} all BLOCKED per "
+            + "VillagePathfinder.HasLineOfSight 0.45 m) — the hiding test cannot be set up; see the per-lane log lines above. "
+            + "A blocked lane must fail here, never pass the crouch half vacuously.");
+        return 2f;
+    }
+
+    // Line of sight via VillagePathfinder.HasLineOfSight (reflection,
+    // mirror of VillagerAITest.HasClearSight), same 0.45 m probe radius
+    // the monster/villager senses use. FAILS LOUDLY when the check
+    // itself cannot run — a lane picked on missing data would be a
+    // guess, and guessing lanes is what broke this test twice.
+    private bool HasLineOfSight(Vector3 from, Vector3 to)
+    {
+        System.Type pf = FindType("VillagePathfinder");
+        Assert.IsNotNull(pf, "VillagePathfinder type not found — the sight-lane probe cannot run");
+        MethodInfo m = pf.GetMethod("HasLineOfSight", BindingFlags.Public | BindingFlags.Static);
+        Assert.IsNotNull(m, "VillagePathfinder.HasLineOfSight method missing — the sight-lane probe cannot run");
+        try
+        {
+            return (bool)m.Invoke(null, new object[] { from, to, 0.45f });
+        }
+        catch (System.Exception e)
+        {
+            Assert.Fail("VillagePathfinder.HasLineOfSight threw: " + e.Message + " — the sight-lane probe cannot run");
+            return false;
         }
     }
 
