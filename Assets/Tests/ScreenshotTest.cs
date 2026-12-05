@@ -1229,33 +1229,36 @@ public class ScreenshotTest
         ring += SampleLum(tex, (int)(cx + rOff * 0.7071f), (int)(cy - rOff * 0.7071f));
         ring += SampleLum(tex, (int)(cx - rOff * 0.7071f), (int)(cy - rOff * 0.7071f));
         ring /= 4f;
-        // FIXUP 9 (2026-12-05, CI run 47500869698 attempt 2): the
-        // 4-point sky median is NOT robust against rain — the night
-        // shots now have rain streaks across the whole frame, and a
-        // streak landing on 2 of the 4 single-pixel samples lifts the
-        // median (skyMed 0.180 -> 0.296 while the ring is unchanged
-        // at 0.359, so the halo assert failed on a rendering halo).
-        // Sample a grid over the top band (true sky, not the house
-        // walls at mid height), exclude a radius around the moon
-        // (disc + halo), and take the median — rain streaks cover a
-        // small fraction of the sky, so they cannot move a 15-point
-        // median. The +0.08 bar and the ring/disc measurements are
-        // unchanged.
+        // FIXUP 10 (2026-12-05, CI run 47510405613): the 15-point top-
+        // band grid was WORSE (skyMed 0.408, not 0.296) — the moon is
+        // at the frame CENTRE (640, 360) in this dedicated halo shot,
+        // so the top band (200-320 px above the moon) sits INSIDE the
+        // halo's glow, and the 150 px exclusion is far too small. The
+        // halo's glow extends ~300 px from the disc (discRpx 94). The
+        // OLD 4 corner/edge points were far from the moon (true sky
+        // 0.180) but fragile against rain (a streak on 2 of 4 lifts
+        // the median). Fix: 8 far-from-moon points (corners + edge
+        // midpoints), EXCLUDE any within 350 px of the moon centre,
+        // take the median. Rain streaks can only contaminate 1-2 of
+        // 8, and the median ignores them; the halo cannot reach any
+        // kept point. The +0.08 bar and the ring/disc measurements
+        // are unchanged.
         System.Collections.Generic.List<float> skyList = new System.Collections.Generic.List<float>();
-        int[] skyXs = new int[] { 60, w / 4, w / 2, (3 * w) / 4, w - 60 };
-        int[] skyYs = new int[] { h - 40, h - 100, h - 160 };
-        foreach (int sx2 in skyXs)
+        int[,] skyPts = new int[,]
         {
-            foreach (int sy2 in skyYs)
-            {
-                float mdx = sx2 - cx, mdy = sy2 - cy;
-                if (mdx * mdx + mdy * mdy < 150f * 150f) continue;
-                skyList.Add(SampleLum(tex, sx2, sy2));
-            }
+            { 60, 60 }, { w - 60, 60 }, { 60, h - 60 }, { w - 60, h - 60 },
+            { w / 2, 60 }, { w / 2, h - 60 }, { 60, h / 2 }, { w - 60, h / 2 }
+        };
+        for (int si = 0; si < skyPts.GetLength(0); si++)
+        {
+            int sx2 = skyPts[si, 0], sy2 = skyPts[si, 1];
+            float mdx = sx2 - cx, mdy = sy2 - cy;
+            if (mdx * mdx + mdy * mdy < 350f * 350f) continue;
+            skyList.Add(SampleLum(tex, sx2, sy2));
         }
         float[] sky = skyList.ToArray();
         System.Array.Sort(sky);
-        float skyMed = sky[sky.Length / 2];
+        float skyMed = sky.Length % 2 == 1 ? sky[sky.Length / 2] : (sky[sky.Length / 2 - 1] + sky[sky.Length / 2]) * 0.5f;
         Debug.Log("[Test] MoonHaloPixels disc=" + disc.ToString("F3")
             + " ring=" + ring.ToString("F3") + " skyMed=" + skyMed.ToString("F3")
             + " discRpx=" + discR.ToString("F0") + " centre=(" + cx.ToString("F0") + "," + cy.ToString("F0") + ")");

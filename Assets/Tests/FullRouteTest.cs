@@ -724,12 +724,32 @@ public class FullRouteTest
         float t0 = Time.time;
         bool searched = false;
         bool patrolled = false;
-        while (Time.time - t0 < 30f && !patrolled)
+        // FIXUP 10 (2026-12-05, CI run 47510405613): the window is
+        // 60 s, not 30 s. The hide PASSED in 7.1 s in run 47500869698
+        // but the monster never left stage 7 within 30 s in run
+        // 47510405613 with identical test code — the search walk runs
+        // at patrol speed (1.6 m/s), so if lastSeenPos is far (the
+        // monster sensed the player at the hide spot, ~29 m away)
+        // the walk alone is ~18 s plus the 3 s scan plus the 4 s
+        // lose timer, and a detour around the houses can push it
+        // past 30 s. 60 s gives 2x margin; it does not change the
+        // game (the monster still searches at 1.6 m/s). Log the
+        // stage every 5 s so a future timeout is diagnosable (stage
+        // + distance to lastSeenPos) instead of a bare "never
+        // resumed patrol".
+        float lastLogT = -10f;
+        while (Time.time - t0 < 60f && !patrolled)
         {
             yield return null;
             int st = MonsterStage();
             if (st == 7) searched = true;
             if (st == 6 && searched) patrolled = true;
+            if (Time.time - lastLogT >= 5f)
+            {
+                lastLogT = Time.time;
+                Debug.Log("[FullRouteTest] Hide wait: stage=" + st + " searched=" + searched
+                    + " t=" + (Time.time - t0).ToString("F1") + " s sim");
+            }
             if (GmBool("IsOver"))
             {
                 Assert.Fail("[FullRouteTest] GameOver while hiding at " + hide
@@ -738,7 +758,7 @@ public class FullRouteTest
         }
         SetCrouch(false);
         Assert.IsTrue(searched,
-            "[FullRouteTest] Monster never entered search (stage 7) within 30 s sim after the player hid (stage="
+            "[FullRouteTest] Monster never entered search (stage 7) within 60 s sim after the player hid (stage="
             + MonsterStage() + ") — it did not lose the trail");
         Assert.IsTrue(patrolled,
             "[FullRouteTest] Monster never resumed patrol (stage 6) after searching (stage=" + MonsterStage()

@@ -282,7 +282,7 @@ public class SizeCheckTest
                 }
                 else
                 {
-                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs x 2 cameras (ground + mid, clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), village-interior (camera inside the village |20| boundary), tractor sightline (clearance > 0.01 m) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
+                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs x 2 cameras (ground + mid, clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), village-interior (camera inside the village |20| boundary), tractor sightline (clearance > 0.01 m), hero-size (AABB heroH >= 0.17 so the rendered Nilesh is >= 64.8 px) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
                 }
             }
             for (int si = 0; si < 4 && usedSide < 0; si++)
@@ -708,21 +708,22 @@ public class SizeCheckTest
         // Nilesh at ~70 px (above the 64.8 bar). The ground camera is
         // unchanged (eye-level, midpoint aim). Same gates, best score
         // wins; rejection lines name the camera config.
-        // FIXUP 9 (2026-12-05, CI run 47500869698 attempt 2): the mid
-        // camera moves CLOSER (8 m back -> 6 m back). The 8 m mid
-        // camera found a pose (bearing 0 deg, standoff 15.9 m, framing
-        // score 0.879, treeH 0.55, heroH 0.14) but the RENDERED Nilesh
-        // is only 52.3 px (< 64.8): the scoring's AABB-based heroH
-        // overestimates the rendered figure height by ~30% (0.14 of
-        // frame scored, 0.097 rendered), because the AABB projects
-        // taller than the foreshortened figure. At 6 m back the
-        // camera-to-player distance drops ~25%, pushing the rendered
-        // Nilesh to ~70 px. The 5 m height and the 60% aim are
-        // unchanged (the ray still ascends over House_2's roof).
+        // FIXUP 10 (2026-12-05, CI run 47510405613): the mid camera
+        // changes again (8 m back, 6 m up, aim at the tree's 50%
+        // height). The 6 m-back version put Nilesh OFF-SCREEN
+        // (rendered rect 98.5x0.0 px — "bounds fully off-screen"):
+        // at 6 m back the camera aims so steeply up at the 60%
+        // point that Nilesh falls below the frame. The 8 m-back
+        // version (fixup 8) kept him in frame at 52.3 px. At 6 m up
+        // aiming at 50% (6.5 m) the ray is LEVEL at 6.5 m — above
+        // House_2's 5.9 m padded roof for the whole crossing — while
+        // the frame centre sits low enough that Nilesh (at the
+        // bottom, ~67 px by the foreshortening estimate) stays in
+        // frame. The ground camera is unchanged.
         float[][] camConfigs = new float[][]
         {
             new float[] { 4.0f, 1.7f },   // ground: eye-level, midpoint aim
-            new float[] { 6.0f, 5.0f },   // mid: 5.5 m up, tree-60% aim
+            new float[] { 8.0f, 6.0f },   // mid: 6.5 m up, tree-50% aim
         };
         string bestCamTag = "";
         float[] standoffs = new float[] { clear, clear + 2.0f, clear + 4.0f, clear + 6.0f, clear + 8.0f,
@@ -747,14 +748,15 @@ public class SizeCheckTest
                     Vector3 cp = pp + dir * camConfigs[mc][0] + new Vector3(0f, camConfigs[mc][1], 0f);
                     Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
                     Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
-                    Vector3 objPointHigh = new Vector3(b.center.x, b.min.y + h * 0.6f, b.center.z);
-                    // FIXUP 8: the mid camera aims at the tree's 60%
-                    // height, not the 35% point — aiming low drags the
-                    // ray down through House_2's roof; aiming at 60%
-                    // (7.8 m) makes the ray ASCEND from the 5.5 m
-                    // camera, staying above the 5.9 m padded roof.
-                    // The ground camera keeps the midpoint aim (Nilesh
-                    // centred with the tree).
+                    Vector3 objPointHigh = new Vector3(b.center.x, b.min.y + h * 0.5f, b.center.z);
+                    // FIXUP 10: the mid camera aims at the tree's 50%
+                    // height (6.5 m), not 60% — at 60% the frame centre
+                    // sits so high that Nilesh falls below the frame
+                    // (fixup 9: rendered rect 98.5x0.0 px). At 50% the
+                    // ray is LEVEL at 6.5 m (above House_2's 5.9 m
+                    // padded roof) and the frame centre is low enough
+                    // to keep Nilesh in frame. The ground camera keeps
+                    // the midpoint aim (Nilesh centred with the tree).
                     Vector3 lt = mc == 0 ? (chest + objPoint) * 0.5f : objPointHigh;
                     if (!PoseClear(pp, cp, lt, "Tree_Banyan", buildings, buildingNames, canopies))
                     {
@@ -837,6 +839,25 @@ public class SizeCheckTest
                     float heroHfrac = heroRect.height / 540f;
                     bool heroInFrame = heroRect.xMin >= 0f && heroRect.yMin >= 0f
                         && heroRect.xMax <= 960f && heroRect.yMax <= 540f;
+                    // FIXUP 10 (2026-12-05, CI run 47510405613): hero-size
+                    // GATE. The scoring's AABB-based heroH overestimates
+                    // the RENDERED figure height by ~30% (0.14 scored ->
+                    // 0.097 rendered in run 47500869698), so a pose can
+                    // win on tree framing while Nilesh renders too small
+                    // (52.3 px < 64.8) or off-screen (fixup 9: 98.5x0.0
+                    // px). Require the AABB heroH >= 0.17, which maps to
+                    // rendered >= ~64 px at the observed ~0.7 ratio.
+                    // Without this gate the scorer picks the farthest
+                    // standoff (best tree framing) and Nilesh shrinks
+                    // below the bar. Poses that fail it are rejected,
+                    // not scored.
+                    if (!heroInFrame || heroHfrac < 0.17f)
+                    {
+                        Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                            + standoffs[ms].ToString("F1") + " m " + camTag + " hero-too-small (heroH "
+                            + heroHfrac.ToString("F2") + (heroInFrame ? "" : " HEROOFFFRAME") + " < 0.17)");
+                        continue;
+                    }
                     float treeScore = 1f - Mathf.Clamp01(Mathf.Abs(treeH - 0.55f) / 0.35f);
                     float marginScore = Mathf.Clamp01(topGap / 0.15f);
                     float nileshScore = heroInFrame ? Mathf.Clamp01((heroHfrac - 0.08f) / 0.10f) : 0f;
