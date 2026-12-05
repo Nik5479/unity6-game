@@ -253,6 +253,39 @@ public class SizeCheckTest
                     + sideOrder[2] + "(" + align[sideOrder[2]].ToString("F2") + ") "
                     + sideOrder[3] + "(" + align[sideOrder[3]].ToString("F2") + ")");
             }
+            // PHASE 8 (Worker C) — banyan dedicated pose: the generic
+            // 4-side + fallback grid can land a pose whose camera->player
+            // sightline crosses the tractor at (16,0,15) (Phase 7 fixup 3:
+            // the grid pose put a tractor across the foreground). For the
+            // banyan ONLY, scan all 16 bearings at standoffs {clear,
+            // clear+2, clear+4, clear+6}, keep every PoseClear-passing
+            // pose, score each by tractor sightline clearance, and take
+            // the best. FAIL LOUDLY when no pose clears the tractor —
+            // never fall back to a tractor-blocked photo. The crown
+            // luminance assert below and every other landmark are
+            // untouched. (Sun-side order is not part of the score — the
+            // crown luminance assert below remains the backstop for a
+            // backlit pose.)
+            if (lm.slug == "banyan")
+            {
+                Vector3 bpp, bcp, blt;
+                int bb;
+                float bscore;
+                if (TryBanyanBestPose(b, h, toCentre, buildings, buildingNames, canopies, clear,
+                    out bpp, out bcp, out blt, out bb, out bscore))
+                {
+                    playerPos = bpp;
+                    camPos = bcp;
+                    lookTarget = blt;
+                    usedSide = bb;
+                    Debug.Log("[SizeCheck] banyan dedicated pose: bearing " + (bb * 22.5f).ToString("F1")
+                        + " deg tractor clearance " + bscore.ToString("F2") + " m player=" + bpp + " cam=" + bcp);
+                }
+                else
+                {
+                    Assert.Fail("banyan: no tractor-clear pose from 16 bearings x 4 standoffs (clear..clear+6) — every PoseClear-passing pose has the tractor across the camera->player sightline; see rejection lines above. No fallback to a tractor-blocked photo.");
+                }
+            }
             for (int si = 0; si < 4 && usedSide < 0; si++)
             {
                 int side = sideOrder[si];
@@ -517,6 +550,127 @@ public class SizeCheckTest
         lookTarget = Vector3.zero;
         usedBearing = -1;
         return false;
+    }
+
+    // PHASE 8 (Worker C) — banyan dedicated pose search. Same pose
+    // geometry as TryBearingGrid (player at the standoff, camera 4.0 m
+    // behind the player on the same bearing, look target the midpoint
+    // of the player chest and the landmark point at 35% height) and the
+    // SAME PoseClear gates — but it scans ALL 16 bearings at FOUR
+    // standoffs {clear, clear+2, clear+4, clear+6} and never returns
+    // early: every passing pose is scored by tractor sightline
+    // clearance (min distance from the camera->player segment to the
+    // tractor volume; <= 0.01 m means the tractor crosses the
+    // sightline) and the largest clearance wins. False when no pose
+    // passes both gates. The tractor obstacle is its live renderer
+    // bounds when the Tractor object exists, else a 2.5 m sphere
+    // (radius 1.25 m) centred at (16, 1.25, 15).
+    private static bool TryBanyanBestPose(Bounds b, float h, Vector3 toCentre,
+        System.Collections.Generic.List<Bounds> buildings,
+        System.Collections.Generic.List<string> buildingNames,
+        System.Collections.Generic.List<CanopySphere> canopies,
+        float clear,
+        out Vector3 playerPos, out Vector3 camPos, out Vector3 lookTarget, out int usedBearing, out float bestScore)
+    {
+        playerPos = Vector3.zero;
+        camPos = Vector3.zero;
+        lookTarget = Vector3.zero;
+        usedBearing = -1;
+        bestScore = -1f;
+        Bounds tractorBounds = new Bounds();
+        bool hasTractorBounds = false;
+        GameObject tractor = GameObject.Find("Tractor");
+        if (tractor != null) hasTractorBounds = TryRenderedBounds(tractor, out tractorBounds);
+        Vector3 tractorSphereC = new Vector3(16f, 1.25f, 15f);
+        float tractorSphereR = 1.25f;
+        Debug.Log("[SizeCheck] banyan tractor obstacle: "
+            + (hasTractorBounds ? ("live bounds " + tractorBounds) : ("fallback 2.5 m sphere at " + tractorSphereC)));
+        float[] standoffs = new float[] { clear, clear + 2.0f, clear + 4.0f, clear + 6.0f };
+        bool found = false;
+        float bestStandoff = 0f;
+        for (int ms = 0; ms < standoffs.Length; ms++)
+        {
+            for (int mb = 0; mb < 16; mb++)
+            {
+                Vector3 dir = Quaternion.Euler(0f, mb * 22.5f, 0f) * toCentre;
+                dir.y = 0f;
+                dir.Normalize();
+                Vector3 pp = b.center + dir * standoffs[ms];
+                pp.y = 0.5f;
+                Vector3 cp = pp + dir * 4.0f + new Vector3(0f, 1.7f, 0f);
+                Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
+                Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
+                Vector3 lt = (chest + objPoint) * 0.5f;
+                if (!PoseClear(pp, cp, lt, "Tree_Banyan", buildings, buildingNames, canopies))
+                {
+                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                        + standoffs[ms].ToString("F1") + " m rejected by PoseClear (see rejection line above)");
+                    continue;
+                }
+                float score = TractorSightlineClearance(cp, pp, tractorBounds, hasTractorBounds,
+                    tractorSphereC, tractorSphereR);
+                if (score <= 0.01f)
+                {
+                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                        + standoffs[ms].ToString("F1") + " m tractor-BLOCKED (sightline clearance "
+                        + score.ToString("F2") + " m)");
+                    continue;
+                }
+                Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                    + standoffs[ms].ToString("F1") + " m tractor clearance " + score.ToString("F2") + " m");
+                if (!found || score > bestScore)
+                {
+                    found = true;
+                    bestScore = score;
+                    bestStandoff = standoffs[ms];
+                    playerPos = pp;
+                    camPos = cp;
+                    lookTarget = lt;
+                    usedBearing = mb;
+                }
+            }
+        }
+        if (!found) return false;
+        Debug.Log("[SizeCheck] banyan best pose: bearing " + (usedBearing * 22.5f).ToString("F1")
+            + " deg standoff " + bestStandoff.ToString("F1") + " m tractor clearance "
+            + bestScore.ToString("F2") + " m player=" + playerPos + " cam=" + camPos);
+        return true;
+    }
+
+    // Min distance (m) from segment a->b to the tractor volume: 0 when
+    // the segment enters it. Live bounds: exact intersection test plus
+    // a 0.1 m sampled point-to-AABB distance. Fallback sphere: exact
+    // closest-approach distance minus the radius (reuses the canopy
+    // segment-sphere test below).
+    private static float TractorSightlineClearance(Vector3 a, Vector3 b,
+        Bounds tractorBounds, bool hasTractorBounds, Vector3 sphereC, float sphereR)
+    {
+        if (hasTractorBounds)
+        {
+            if (SegmentHitsAABB(a, b, tractorBounds)) return 0f;
+            float min = float.MaxValue;
+            Vector3 d = b - a;
+            float len = d.magnitude;
+            int steps = Mathf.Max(1, Mathf.CeilToInt(len / 0.1f));
+            for (int i = 0; i <= steps; i++)
+            {
+                Vector3 p = a + d * ((float)i / steps);
+                min = Mathf.Min(min, PointAABBDistance(p, tractorBounds));
+            }
+            return min;
+        }
+        float closest, tHit;
+        SegmentSphereHit(a, b, sphereC, sphereR, out closest, out tHit);
+        return closest - sphereR;
+    }
+
+    // Distance from a point to an AABB (0 when the point is inside).
+    private static float PointAABBDistance(Vector3 p, Bounds b)
+    {
+        float dx = Mathf.Max(Mathf.Max(b.min.x - p.x, 0f), p.x - b.max.x);
+        float dy = Mathf.Max(Mathf.Max(b.min.y - p.y, 0f), p.y - b.max.y);
+        float dz = Mathf.Max(Mathf.Max(b.min.z - p.z, 0f), p.z - b.max.z);
+        return new Vector3(dx, dy, dz).magnitude;
     }
 
     // PHASE 7 FIXUP - PoseClear gate 1 only: is the player or the

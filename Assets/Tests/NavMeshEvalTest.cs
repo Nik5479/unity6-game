@@ -267,6 +267,35 @@ public class NavMeshEvalTest
             {
                 Debug.Log("[NavMeshEval] Lair->door path NOT ATTEMPTED — lair or door front is off the mesh");
             }
+            // PHASE 8 (Worker C) — footprint-carving probe: the naive
+            // bake treats house footprints as walkable ground (no
+            // carving), so a NavMesh route can cut straight through a
+            // house. Two more routes (lair->north lane, chowk->temple
+            // approach) prove it: EVERY corner of a complete path must
+            // be walkable by the A* rules (VillageColliders.CanMoveTo,
+            // 0.45 m). A corner inside a footprint fails CanMoveTo —
+            // that is the carving finding. This probe FAILS LOUDLY when
+            // corners cut footprints (the coordinator needs a decisive
+            // answer, not a silent log); it only runs when the bake
+            // itself succeeded (above), so a bake failure still yields
+            // the existing VERDICT, not this probe. An incomplete route
+            // is logged, not counted — the main verdict already covers
+            // route gaps.
+            int fpCorners = 0, fpInside = 0;
+            var fpBad = new System.Collections.Generic.List<string>();
+            CheckRouteCorners(MonsterLair(), new Vector3(0f, 0f, 10f), "lair->northLane(0,10)",
+                ref fpCorners, ref fpInside, fpBad);
+            CheckRouteCorners(new Vector3(0f, 0f, 0f), new Vector3(-3.5f, 0f, -8f), "chowk(0,0)->templeApproach(-3.5,-8)",
+                ref fpCorners, ref fpInside, fpBad);
+            Debug.Log("[NavMeshEval] FOOTPRINT PROBE: " + (fpInside == 0 ? "pass" : "fail")
+                + " — " + fpCorners + " corners checked, " + fpInside + " inside footprints");
+            if (fpInside > 0)
+            {
+                Assert.Fail("FOOTPRINT PROBE fail: " + fpInside + "/" + fpCorners
+                    + " NavMesh path corners sit inside house footprints (carving needed): "
+                    + string.Join("; ", fpBad.ToArray())
+                    + " — the naive bake routes through walls; keep A* until footprints are carved.");
+            }
             // Contamination probes: a naive all-mesh bake marks ROOFS
             // and CANOPIES walkable too. Sample ABOVE House_7's roof
             // (~4 m) and INSIDE the banyan canopy (~8 m) — if either
@@ -400,6 +429,55 @@ public class NavMeshEvalTest
             }
         }
         return new Vector3(-6f, 0f, 7.5f);
+    }
+
+    // PHASE 8 (Worker C) — one footprint-probe route: SamplePosition
+    // both ends (2 m), CalculatePath, and check EVERY corner of a
+    // COMPLETE path against VillageColliders.CanMoveTo(corner, 0.45f)
+    // (reflection — the test assembly cannot reference game classes).
+    // Corners inside a footprint are recorded in `bad` as
+    // "<label> corner <i> <pos>". An incomplete route logs and counts
+    // nothing (route gaps belong to the main verdict, not this probe).
+    private void CheckRouteCorners(Vector3 from, Vector3 to, string label,
+        ref int cornersChecked, ref int insideCount, System.Collections.Generic.List<string> bad)
+    {
+        NavMeshHit fromHit, toHit;
+        if (!NavMesh.SamplePosition(new Vector3(from.x, 1.0f, from.z), out fromHit, 2.0f, NavMesh.AllAreas)
+            || !NavMesh.SamplePosition(new Vector3(to.x, 1.0f, to.z), out toHit, 2.0f, NavMesh.AllAreas))
+        {
+            Debug.Log("[NavMeshEval] FOOTPRINT PROBE route " + label + " NOT ATTEMPTED — an endpoint is off the mesh");
+            return;
+        }
+        NavMeshPath path = new NavMeshPath();
+        if (!NavMesh.CalculatePath(fromHit.position, toHit.position, NavMesh.AllAreas, path)
+            || path.status != NavMeshPathStatus.PathComplete)
+        {
+            Debug.Log("[NavMeshEval] FOOTPRINT PROBE route " + label + " INCOMPLETE (status=" + path.status
+                + ", corners=" + path.corners.Length + ") — no corners to check (route gap, see VERDICT)");
+            return;
+        }
+        System.Type colliders = FindType("VillageColliders");
+        System.Reflection.MethodInfo canMoveTo = colliders != null
+            ? colliders.GetMethod("CanMoveTo", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            : null;
+        if (canMoveTo == null)
+        {
+            Assert.Fail("FOOTPRINT PROBE cannot run: VillageColliders.CanMoveTo missing - the runtime contract does not match");
+        }
+        for (int i = 0; i < path.corners.Length; i++)
+        {
+            cornersChecked++;
+            bool walkable = (bool)canMoveTo.Invoke(null, new object[] { path.corners[i], 0.45f });
+            if (!walkable)
+            {
+                insideCount++;
+                string entry = label + " corner " + i + " " + path.corners[i];
+                bad.Add(entry);
+                Debug.Log("[NavMeshEval] FOOTPRINT PROBE: " + entry + " is inside a footprint (CanMoveTo 0.45 m false)");
+            }
+        }
+        Debug.Log("[NavMeshEval] FOOTPRINT PROBE route " + label + ": path COMPLETE, corners="
+            + path.corners.Length + ", inside footprints=" + (bad.Count) + " (running total)");
     }
 
     private static System.Type FindType(string name)

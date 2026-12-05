@@ -3834,10 +3834,25 @@ public class VillageBuilder : MonoBehaviour
         // (4,316 tris, 0 PBR; backed up to fix-backups/wolf-swap-20261108/).
         // Phase 1 real-size table: a dog/wolf is 0.6-0.8 m at the shoulder.
         // The old ByWidth 1.8 made it 1.0 m at the shoulder — a calf-sized dog.
+        // PHASE 8 (Worker B): wolf home moved (-6, 8) r4 -> (-14, 13)
+        // r3. The old home was not just "on the door approach" — the
+        // old wolf SPAWNED INSIDE the player house: measured from the
+        // HEAD thatched_hut_4_p31g.glb, the wall bounds are
+        // x[-13.37,-4.76] z[2.27,9.84] (see NOTES.md), and (-6, 8) is
+        // inside them, as is Chicken_1 (-8.5, 9.5) — the known
+        // spawn-inside-collider bug MovementTest already excludes the
+        // chicken for. (-14, 13) is open field OUTSIDE the house: its
+        // centre is 3.22 m from the house's NW corner (-13.37, 9.84),
+        // so the r3 disc clears the house by 0.22 m; House_7's NE
+        // corner (-13.97, 9.86) is 3.14 m away (disc clears it by
+        // 0.14 m); the cattle shed's south edge (z 17.25) is 1.25 m
+        // beyond the disc's north edge (z 16); House_9's nearest
+        // corner is ~11 m south. PickTarget's CanMoveTo check still
+        // filters any target the disc grazes against a wall.
         yield return LoadProp("Dire_Wolf_Lite.glb", "Wolf",
-            new Vector3(-6f, 0f, 8f), 0f, 0.75f,
+            new Vector3(-14f, 0f, 13f), 0f, 0.75f,
             GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.None,
-            g => AddAnimalRoam(g, new Vector3(-6f, 0f, 8f), 4f, 0.9f, true));
+            g => AddAnimalRoam(g, new Vector3(-14f, 0f, 13f), 3f, 0.9f, true));
     }
 
     // Fix-push P2-18b: a pickup crate like the food one (Box + Pickup).
@@ -4888,7 +4903,9 @@ public class VillageBuilder : MonoBehaviour
             // OVERNIGHT R2: PilotNpcIdle replaced by the day/night routine
             // (same breathing, plus a small temple-courtyard wander by day
             // and home at night). The priest no longer stands frozen.
-            g => { if (g != null) { FixPujari(g); AddNpcRoutine(g, new Vector3(4.5f, 0f, -8.5f), new Vector3[] { new Vector3(3.5f, 0f, -8.5f), new Vector3(6f, 0f, -7f), new Vector3(4.5f, 0f, -8.5f) }, 0.7f, false); } });
+            // PHASE 8 (Worker B): NpcWalkAnimator drives his remapped
+            // walk clip (degrades silently to idle if it cannot bind).
+            g => { if (g != null) { FixPujari(g); AddNpcRoutine(g, new Vector3(4.5f, 0f, -8.5f), new Vector3[] { new Vector3(3.5f, 0f, -8.5f), new Vector3(6f, 0f, -7f), new Vector3(4.5f, 0f, -8.5f) }, 0.7f, false); g.AddComponent<NpcWalkAnimator>(); } });
         // Fix pass 2026-11-08: yaw 180 faced EAST (south close-up
         // showed his face in profile pointing right) and yaw 90 faced
         // NORTH (south close-up showed only his back). Yaw 270 faces
@@ -4906,7 +4923,9 @@ public class VillageBuilder : MonoBehaviour
             // lane by day, home at night. (His embedded idle clip keeps playing.)
             // PHONE-VIDEO FIX 2026-11-09: was (6.5, 10.5) — INSIDE House_2
             // (11.5 m wide, x[3.22,14.78] z[2.23,13.77]). Now west of it.
-            g => AddNpcRoutine(g, new Vector3(1.5f, 0f, 10.5f), new Vector3[] { new Vector3(1.5f, 0f, 10.5f), new Vector3(0f, 0f, 8f), new Vector3(2f, 0f, 12.5f), new Vector3(-1f, 0f, 12f) }, 0.8f, false));
+            // PHASE 8 (Worker B): NpcWalkAnimator drives his remapped
+            // walk clip (degrades silently to idle if it cannot bind).
+            g => { if (g != null) { AddNpcRoutine(g, new Vector3(1.5f, 0f, 10.5f), new Vector3[] { new Vector3(1.5f, 0f, 10.5f), new Vector3(0f, 0f, 8f), new Vector3(2f, 0f, 12.5f), new Vector3(-1f, 0f, 12f) }, 0.8f, false); g.AddComponent<NpcWalkAnimator>(); } });
         GltfModelLoader.PlayEmbeddedAnimations(GameObject.Find("Villager_Man"));
         // MEERA — second main character (rigged indian_woman_in_saree,
         // like Nilesh: static pose first, animation retargeting is a later
@@ -4917,7 +4936,9 @@ public class VillageBuilder : MonoBehaviour
             GltfModelLoader.NormalizeMode.ByHeight, GltfModelLoader.ColliderMode.None,
             // OVERNIGHT R2: day routine — wanders the chowk / Nilesh's
             // house lane by day, home at night. (Her embedded idle clip keeps playing.)
-            g => AddNpcRoutine(g, new Vector3(0.5f, 0f, 6.5f), new Vector3[] { new Vector3(0.5f, 0f, 6.5f), new Vector3(-2f, 0f, 4f), new Vector3(2f, 0f, 8f), new Vector3(-3f, 0f, 9f) }, 0.8f, false));
+            // PHASE 8 (Worker B): NpcWalkAnimator drives her remapped
+            // walk clip (degrades silently to idle if it cannot bind).
+            g => { if (g != null) { AddNpcRoutine(g, new Vector3(0.5f, 0f, 6.5f), new Vector3[] { new Vector3(0.5f, 0f, 6.5f), new Vector3(-2f, 0f, 4f), new Vector3(2f, 0f, 8f), new Vector3(-3f, 0f, 9f) }, 0.8f, false); g.AddComponent<NpcWalkAnimator>(); } });
         GltfModelLoader.PlayEmbeddedAnimations(GameObject.Find("Meera"));
         // MUKHIYA (Meshy, free tier) — the old village headman. PILOT: moved
         // from the chowk (-3.5, 2.5) to his haveli (13.5, -3.5) — he is
@@ -6112,6 +6133,20 @@ public class VillageBuilder : MonoBehaviour
         // Game manager + mobile controls.
         GameManager gm = gameObject.AddComponent<GameManager>();
         gm.player = pc;
+        // PHASE 8 (Worker A): player health. HealthSystem.cs + the
+        // GameManager.health field are Worker A's deliverable — these
+        // three lines are the wiring only, and do NOT compile without
+        // them (see NOTES.md). Guarded for a null player so a partial
+        // build still reaches SetupSystems.
+        // PHASE 8 (coordinator merge fix): `hs` is declared outside the
+        // guard so the knock machine below can be wired to it too.
+        HealthSystem hs = null;
+        if (player != null)
+        {
+            hs = player.AddComponent<HealthSystem>();
+            hs.gameManager = gm;
+            gm.health = hs;
+        }
         gm.playerDoor = playerDoor;
         // ROUND 4 DOOR: dawn survival uses the ACTUAL hut footprint, not
         // the old hardcoded ±3.5/±3.0 — a player standing inside near the
@@ -6121,6 +6156,13 @@ public class VillageBuilder : MonoBehaviour
         gm.dayNight = cycle;
         gm.monster = knock;
         gm.torch = torch;
+        // PHASE 8 (coordinator merge fix): wire the knock machine to the
+        // health + torch systems explicitly. Worker A built fallbacks
+        // (GetComponent + GameManager.Instance.torch) so a missing wire
+        // is not a functional bug, but the explicit wiring belongs here,
+        // next to gm.torch — and it is what MonsterAITest probes for.
+        knock.health = hs;
+        knock.torch = torch;
         gm.foodPickup = foodPickup;
         gm.waterPickup = waterPickup;
         gm.medicinePickup = medicinePickup;
@@ -6163,7 +6205,10 @@ public class VillageBuilder : MonoBehaviour
         // same inside-house condition Survived() uses.)
         // PHASE 7: missions.OnDawn() runs BEFORE gm.Survived() — the
         // survive mission completes at dawn, then the ending is shown.
-        cycle.OnDawn = delegate { if (missions != null) missions.OnDawn(); gm.Survived(); AudioManager.StopNightAmbience(); if (gm.player != null && GameManager.IsInsidePlayerHouse(gm.player.transform.position)) AudioManager.PlayDawnRelief(); };
+        // PHASE 8 (Worker A): knock.OnDawn() also runs before
+        // Survived() — the monster returns to its lair and vanishes.
+        // OnDawn() itself is Worker A's method on MonsterKnock.
+        cycle.OnDawn = delegate { if (missions != null) missions.OnDawn(); knock.OnDawn(); gm.Survived(); AudioManager.StopNightAmbience(); if (gm.player != null && GameManager.IsInsidePlayerHouse(gm.player.transform.position)) AudioManager.PlayDawnRelief(); };
     }
 
     // Follow-up 2026-11-07: the REAL monster — HellDemon Reborn (73,844

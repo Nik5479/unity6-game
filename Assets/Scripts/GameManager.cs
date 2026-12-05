@@ -17,6 +17,10 @@ public class GameManager : MonoBehaviour
     public DayNightCycle dayNight;
     public MonsterKnock monster;
     public TorchController torch;
+    // PHASE 8 (Worker A): player health (HealthSystem on the Player,
+    // wired by VillageBuilder.SetupSystems). Null until then — every
+    // use below guards for null.
+    public HealthSystem health;
     // PHASE 7: story mission chain + dialogue (wired by
     // VillageBuilder.SetupSystems; null until then — every use below
     // guards for null so the pre-Phase-7 behaviour survives).
@@ -52,10 +56,25 @@ public class GameManager : MonoBehaviour
 
     private int foodCollected;
     private bool isOver;
+    // PHASE 8 (Worker A): pause state. SetPaused guards against
+    // pausing once the game is over; Time.timeScale is 0 while paused.
+    private bool isPaused;
 
     public bool IsOver
     {
         get { return isOver; }
+    }
+
+    public bool IsPaused
+    {
+        get { return isPaused; }
+    }
+
+    public void SetPaused(bool paused)
+    {
+        if (paused && isOver) return;
+        isPaused = paused;
+        Time.timeScale = paused ? 0f : 1f;
     }
 
     void Awake()
@@ -101,6 +120,21 @@ public class GameManager : MonoBehaviour
         if (itemName == "Battery" && torch != null)
         {
             torch.AddBattery(100f);
+        }
+        // PHASE 8 (Worker A): pickup healing — Khana +25 HP, Dawai
+        // +50 HP, Paani +40 stamina. Mission supplies counting above
+        // is UNCHANGED.
+        if (itemName == "Khana" && health != null)
+        {
+            health.Heal(25f);
+        }
+        if (itemName == "Dawai" && health != null)
+        {
+            health.Heal(50f);
+        }
+        if (itemName == "Paani" && player != null)
+        {
+            player.AddStamina(40f);
         }
         if (missions == null)
         {
@@ -300,6 +334,9 @@ public class GameManager : MonoBehaviour
 
     public void Restart()
     {
+        // PHASE 8: a paused game must never reload paused — timeScale
+        // survives a scene load, so reset it here.
+        Time.timeScale = 1f;
         SceneManager.LoadScene("Main");
     }
 }

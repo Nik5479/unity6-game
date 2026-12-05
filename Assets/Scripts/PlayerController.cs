@@ -26,10 +26,10 @@ public class PlayerController : MonoBehaviour
     // sprint 6.5, proven phone feel. Our Walk was 2.0 — Hark's walk
     // alone is 60% faster, which is why Nik says ours feels slow
     // even before sprinting. Jog 4.5 sits between (full stick, no
-    // run button); Run 6.5 already matched Hark's sprint. Stamina
-    // (Hark: 6 s sprint, exhausted, returns at 30%) is NOT added
-    // here — it needs a HUD bar + tuning and the user asked for
-    // speed, not a stamina system. Deferred, see the round report.
+    // run button); Run 6.5 already matched Hark's sprint.
+    // PHASE 8 (Worker A): stamina IS added now (Hark: 6 s sprint,
+    // exhausted, returns at 30%) — drain 14/s running, regen 10/s,
+    // lock at 0 until 30. HUD bars live in MobileControls.
     public const float WalkSpeed = 3.2f;
     public const float JogSpeed = 4.5f;
     public const float RunSpeed = 6.5f;
@@ -43,6 +43,15 @@ public class PlayerController : MonoBehaviour
     // matching. Read-only outside this class.
     public float CurrentSpeed { get; private set; }
     private float speedSmooth;
+
+    // PHASE 8 (Worker A) — stamina (Hark pattern: 6 s sprint, exhausted,
+    // run returns at 30%). Drain 14/s while running, regen 10/s when
+    // not running. At 0 the run locks (CanRun false) until stamina
+    // reaches 30. Speeds are unchanged (walk 3.2 / jog 4.5 / run 6.5).
+    public float Stamina { get; private set; } = 100f;
+    public float MaxStamina { get { return 100f; } }
+    private bool runLocked;
+    public bool CanRun { get { return !runLocked; } }
 
     // Set every frame by MobileControls (virtual joystick). Overrides keyboard.
     public Vector2 moveInput;
@@ -119,10 +128,16 @@ public class PlayerController : MonoBehaviour
         Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
         Vector3 move = right * h + fwd * v;
 
+        // PHASE 8: runAllowed is set in the moving branch below and read
+        // by the stamina update after the move/idle branches.
+        bool runAllowed = false;
         if (move.sqrMagnitude > 0.01f)
         {
             // OVERNIGHT R3: crouch state follows the held button (grounded only).
             IsCrouching = crouchHeld && isGrounded;
+            // PHASE 8: gate runHeld — a locked (exhausted) run falls back
+            // to jog. runAllowed is also the stamina-drain input below.
+            runAllowed = runHeld && CanRun;
             // Joystick magnitude sets the speed: half deflection = walk,
             // full deflection = jog, RUN button held = run SCALED by the
             // stick (was: full RunSpeed regardless of mag — a barely
@@ -131,7 +146,7 @@ public class PlayerController : MonoBehaviour
             // Crouching overrides: slow crouch-walk scaled by the stick.
             float mag = Mathf.Clamp01(move.magnitude);
             float target = IsCrouching ? kCrouchSpeed * mag
-                : runHeld ? Mathf.Lerp(JogSpeed, RunSpeed, mag)
+                : runAllowed ? Mathf.Lerp(JogSpeed, RunSpeed, mag)
                 : (mag < 0.5f ? WalkSpeed * (mag / 0.5f)
                               : Mathf.Lerp(WalkSpeed, JogSpeed, (mag - 0.5f) / 0.5f));
             speedSmooth = Mathf.MoveTowards(speedSmooth, target,
@@ -158,6 +173,21 @@ public class PlayerController : MonoBehaviour
             IsCrouching = crouchHeld && isGrounded;
             speedSmooth = Mathf.MoveTowards(speedSmooth, 0f, decel * Time.deltaTime);
             CurrentSpeed = speedSmooth;
+        }
+
+        // PHASE 8 — stamina: running (runHeld + moving, not crouched)
+        // drains 14/s; anything else regens 10/s. At 0 the run locks
+        // until stamina reaches 30 (Hark pattern).
+        bool runningNow = runAllowed && !IsCrouching && move.sqrMagnitude > 0.01f;
+        if (runningNow)
+        {
+            Stamina = Mathf.Max(0f, Stamina - 14f * Time.deltaTime);
+            if (Stamina <= 0f) runLocked = true;
+        }
+        else
+        {
+            Stamina = Mathf.Min(MaxStamina, Stamina + 10f * Time.deltaTime);
+            if (runLocked && Stamina >= 30f) runLocked = false;
         }
 
         // Jump: Space / JUMP button.
@@ -235,6 +265,16 @@ public class PlayerController : MonoBehaviour
         if (!inputEnabled || !isGrounded || IsCrouching) return;
         yVelocity = jumpForce;
         isGrounded = false;
+    }
+
+    // PHASE 8 (Worker A): restore stamina (Paani pickup, +40, via
+    // GameManager.OnPickupCollected). Clamped 0..Max; reaching 30
+    // clears an exhaustion lock.
+    public void AddStamina(float amount)
+    {
+        if (amount <= 0f) return;
+        Stamina = Mathf.Clamp(Stamina + amount, 0f, MaxStamina);
+        if (runLocked && Stamina >= 30f) runLocked = false;
     }
 
     public void Interact()

@@ -25,6 +25,12 @@ using UnityEngine;
 /// VillageBuilder patch (animals -> ColliderMode.None, see report); this
 /// Unregister is the belt-and-braces fix that works even if that patch is
 /// not applied, and is a harmless no-op if it is.
+///
+/// PHASE 8 (2026-12-05, Worker B): door-approach keep-out — PickTarget
+/// now also rejects any target within 3.0 m of the TRUE player-door
+/// approach (-2.76, 7.6 — the DoorFront object; the brief's (-6, 7.5)
+/// is inside the house, see kDoorApproach), so no animal can roam onto
+/// the player's way in. The 8x retry + CanMoveTo check are unchanged.
 /// </summary>
 public class AnimalRoam : MonoBehaviour
 {
@@ -32,6 +38,22 @@ public class AnimalRoam : MonoBehaviour
     public float roamRadius = 4f;
     public float walkSpeed = 0.6f;
     public bool isWolf = false;
+
+    // PHASE 8 (Worker B): door-approach keep-out. The player door front
+    // (DoorFront: the hut's east face + 2 m out, doorZ 7.6 — see
+    // VillageBuilder.BuildDoor) is at about (-2.76, 7.6): measured from
+    // the HEAD thatched_hut_4_p31g.glb (Material.002 wall bounds
+    // x[-13.37,-4.76] z[2.27,9.84] after the ByHeight-4.0 normalise),
+    // the east wall face is x -4.76, so the door front is -4.76 + 2.0
+    // = -2.76. CORRECTION vs the Phase 8 brief: the brief's (-6, 7.5)
+    // is NOT the door front — it is 3.24 m west of it, INSIDE the
+    // house (the old wolf home (-6, 8) was inside the house too). The
+    // keep-out is centred on the TRUE door front, so it actually
+    // protects the player's way in; see NOTES.md for the measurement.
+    // No animal may now PICK a target within 3.0 m of that point
+    // (hardcoded-position style, same as MonsterKnock.kLair).
+    private static readonly Vector3 kDoorApproach = new Vector3(-2.76f, 0f, 7.6f);
+    private const float kDoorKeepOut = 3.0f;
 
     private Vector3 target;
     private bool moving;
@@ -193,7 +215,13 @@ public class AnimalRoam : MonoBehaviour
             target = home + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r);
             target.x = Mathf.Clamp(target.x, -21f, 21f);
             target.z = Mathf.Clamp(target.z, -21f, 21f);
-            if (VillageColliders.CanMoveTo(target, 0.4f)) break;
+            // PHASE 8 (Worker B): keep-out — never pick a target within
+            // 3.0 m of the player-door approach (-2.76, 7.6, the true
+            // DoorFront). A rejected pick just retries (up to 8x, as
+            // before); if nothing valid turns up the last pick is kept,
+            // as before.
+            if (VillageColliders.CanMoveTo(target, 0.4f)
+                && Vector3.Distance(Flat(target), Flat(kDoorApproach)) >= kDoorKeepOut) break;
         }
     }
 

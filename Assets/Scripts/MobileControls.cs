@@ -58,6 +58,14 @@ public class MobileControls : MonoBehaviour
     private Text choiceLabelB;
     private System.Action<int> choiceCallback;
     public bool IsDialogueChoiceActive { get; private set; }
+    // PHASE 8 (Worker A): health/stamina bars (top-left, under the
+    // objective) + pause button. Bars are code-drawn Images, no assets.
+    private Button pauseButton;
+    private Image healthFill;
+    private Image staminaFill;
+    private float lastHealthFrac = 1f;
+    private float lastStaminaFrac = 1f;
+    private const float kBarWidth = 220f;
 
     private static readonly Color kBtnColor = new Color(0.12f, 0.12f, 0.16f, 0.62f);
     private static readonly Color kBtnOnColor = new Color(0.85f, 0.55f, 0.15f, 0.85f);
@@ -229,6 +237,13 @@ public class MobileControls : MonoBehaviour
         {
             gameManager.ToggleLock();
         }
+        // PHASE 8: P = pause (same path as the pause button).
+        if (Input.GetKeyDown(KeyCode.P))
+        {
+            TogglePause();
+        }
+        // PHASE 8: health/stamina bars follow the live values.
+        UpdateBars();
         // PHASE 7: dialogue choice keys — 1 = first option, 2 = second.
         if (IsDialogueChoiceActive)
         {
@@ -399,6 +414,63 @@ public class MobileControls : MonoBehaviour
         }
     }
 
+    // PHASE 8 (Worker A): hide the centre announcement (used when
+    // unpausing — the "RUKA HUA" text must go away; never called while
+    // the game is over, so it cannot hide a GAME OVER / survived banner).
+    public void HideCenter()
+    {
+        if (centerText != null)
+        {
+            centerText.gameObject.SetActive(false);
+        }
+    }
+
+    // PHASE 8 (Worker A): pause toggle — the single path for the pause
+    // button and the P key. SetPaused refuses to pause once the game is
+    // over; unpausing never hides an end-of-game banner (guarded by
+    // IsOver above — if pausing was refused, IsPaused is false AND
+    // IsOver is true, so HideCenter is skipped).
+    private void TogglePause()
+    {
+        if (gameManager == null) return;
+        gameManager.SetPaused(!gameManager.IsPaused);
+        if (gameManager.IsPaused)
+        {
+            ShowCenter("RUKA HUA — dobara dabao", false);
+        }
+        else if (!gameManager.IsOver)
+        {
+            HideCenter();
+        }
+    }
+
+    // PHASE 8 (Worker A): health (red) + stamina (yellow) bars. The
+    // fill width follows the live fraction; writes are change-gated
+    // (> 0.005) so a steady bar never dirties the HUD canvas.
+    private void UpdateBars()
+    {
+        float hf = 1f;
+        if (gameManager != null && gameManager.health != null)
+        {
+            hf = Mathf.Clamp01(gameManager.health.Health / gameManager.health.MaxHealth);
+        }
+        float sf = 1f;
+        if (player != null)
+        {
+            sf = Mathf.Clamp01(player.Stamina / player.MaxStamina);
+        }
+        if (healthFill != null && Mathf.Abs(hf - lastHealthFrac) > 0.005f)
+        {
+            lastHealthFrac = hf;
+            healthFill.rectTransform.sizeDelta = new Vector2(hf * kBarWidth, 0f);
+        }
+        if (staminaFill != null && Mathf.Abs(sf - lastStaminaFrac) > 0.005f)
+        {
+            lastStaminaFrac = sf;
+            staminaFill.rectTransform.sizeDelta = new Vector2(sf * kBarWidth, 0f);
+        }
+    }
+
     public void ShowRestartButton(bool show)
     {
         if (restartButton != null)
@@ -502,6 +574,14 @@ public class MobileControls : MonoBehaviour
         Shadow objSh = objectiveText.gameObject.AddComponent<Shadow>();
         objSh.effectColor = new Color(0f, 0f, 0f, 0.9f);
         objSh.effectDistance = new Vector2(2f, -2f);
+
+        // PHASE 8 (Worker A): health (red) + stamina (yellow) bars,
+        // top-left under the objective (objective bottom is at -80 in
+        // the 720 reference space). Code-drawn Images, no assets.
+        healthFill = MakeBar(hudRoot, "HealthBar", new Vector2(16f, -92f),
+            new Color(0.85f, 0.15f, 0.12f, 0.95f));
+        staminaFill = MakeBar(hudRoot, "StaminaBar", new Vector2(16f, -110f),
+            new Color(0.95f, 0.8f, 0.15f, 0.95f));
 
         // Subtitle (bottom-centre, ABOVE the button row: y=210 clears the
         // joystick top (182) and RUN button top (165) — controls redesign
@@ -615,6 +695,14 @@ public class MobileControls : MonoBehaviour
             new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-154f, -32f), new Vector2(60f, 60f));
         lockButtonImage = lockButton.GetComponent<Image>(); // PHASE 3: cached for SetLockState
         lockButton.onClick.AddListener(delegate { AudioManager.PlayUIClick(); if (gameManager != null) gameManager.ToggleLock(); });
+
+        // PHASE 8 (Worker A): pause button, top-right next to LOCK
+        // (same 60x60 round button). Symbol-only: two code-drawn bars
+        // (ControlIcons has no Pause kind, and the ⏸ glyph is not in
+        // the LegacyRuntime font — drawn bars render on every device).
+        pauseButton = MakePauseButton(hudRoot, "PauseBtn",
+            new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-254f, -32f), new Vector2(60f, 60f));
+        pauseButton.onClick.AddListener(delegate { AudioManager.PlayUIClick(); TogglePause(); });
 
         // PHASE 7: dialogue choice buttons (hidden until a binary choice).
         // Bottom-centre above the subtitle: the subtitle top sits at
@@ -761,6 +849,92 @@ public class MobileControls : MonoBehaviour
         ApplyUiMaterial(iconImg, false);
         iconImg.sprite = ControlIcons.IconSprite(icon);
         return b;
+    }
+
+    // PHASE 8 (Worker A): one thin status bar (dark background + fill).
+    // Anchored top-left; the fill is left-anchored and its width is the
+    // live fraction of kBarWidth (see UpdateBars). Returns the fill
+    // Image so UpdateBars can resize it.
+    private Image MakeBar(Transform parent, string name, Vector2 anchoredPos, Color fillColor)
+    {
+        GameObject bgGO = new GameObject(name);
+        RectTransform bgRt = bgGO.AddComponent<RectTransform>();
+        bgRt.SetParent(parent, false);
+        bgRt.anchorMin = new Vector2(0f, 1f);
+        bgRt.anchorMax = new Vector2(0f, 1f);
+        bgRt.pivot = new Vector2(0f, 1f);
+        bgRt.anchoredPosition = anchoredPos;
+        bgRt.sizeDelta = new Vector2(kBarWidth, 12f);
+        Image bg = bgGO.AddComponent<Image>();
+        bg.color = new Color(0f, 0f, 0f, 0.55f);
+        ApplyUiMaterial(bg, false);
+
+        GameObject fillGO = new GameObject("Fill");
+        RectTransform fillRt = fillGO.AddComponent<RectTransform>();
+        fillRt.SetParent(bgRt, false);
+        fillRt.anchorMin = new Vector2(0f, 0f);
+        fillRt.anchorMax = new Vector2(0f, 1f);
+        fillRt.pivot = new Vector2(0f, 0.5f);
+        fillRt.anchoredPosition = Vector2.zero;
+        fillRt.sizeDelta = new Vector2(kBarWidth, 0f);
+        Image fill = fillGO.AddComponent<Image>();
+        fill.color = fillColor;
+        ApplyUiMaterial(fill, false);
+        return fill;
+    }
+
+    // PHASE 8 (Worker A): round pause button with two code-drawn white
+    // bars (no IconKind, no font glyph — see the BuildUI comment).
+    // Same circle background + light rim as MakeIconButton.
+    private Button MakePauseButton(Transform parent, string name,
+        Vector2 anchorMin, Vector2 anchorMax, Vector2 anchoredPos, Vector2 size)
+    {
+        GameObject go = new GameObject(name);
+        RectTransform rt = go.AddComponent<RectTransform>();
+        rt.SetParent(parent, false);
+        rt.anchorMin = anchorMin;
+        rt.anchorMax = anchorMax;
+        rt.anchoredPosition = anchoredPos;
+        rt.sizeDelta = size;
+        Image img = go.AddComponent<Image>();
+        img.color = kBtnColor;
+        ApplyUiMaterial(img, false);
+        img.sprite = ControlIcons.CircleSprite();
+        Button b = go.AddComponent<Button>();
+        b.targetGraphic = img;
+
+        GameObject rimGO = new GameObject("Rim");
+        RectTransform rimRt = rimGO.AddComponent<RectTransform>();
+        rimRt.SetParent(rt, false);
+        rimRt.anchorMin = Vector2.zero;
+        rimRt.anchorMax = Vector2.one;
+        rimRt.offsetMin = Vector2.zero;
+        rimRt.offsetMax = Vector2.zero;
+        Image rimImg = rimGO.AddComponent<Image>();
+        rimImg.color = new Color(1f, 1f, 1f, 0.22f);
+        rimImg.raycastTarget = false;
+        ApplyUiMaterial(rimImg, false);
+        rimImg.sprite = ControlIcons.RingSprite();
+
+        AddPauseBar(rt, -7f);
+        AddPauseBar(rt, 7f);
+        return b;
+    }
+
+    // One vertical white bar of the pause symbol (decorative, no raycast).
+    private void AddPauseBar(RectTransform parent, float xOffset)
+    {
+        GameObject bar = new GameObject("Bar");
+        RectTransform brt = bar.AddComponent<RectTransform>();
+        brt.SetParent(parent, false);
+        brt.anchorMin = new Vector2(0.5f, 0.5f);
+        brt.anchorMax = new Vector2(0.5f, 0.5f);
+        brt.anchoredPosition = new Vector2(xOffset, 0f);
+        brt.sizeDelta = new Vector2(8f, 28f);
+        Image bi = bar.AddComponent<Image>();
+        bi.color = Color.white;
+        bi.raycastTarget = false;
+        ApplyUiMaterial(bi, false);
     }
 
     // Hold-to-run: pointer down/up sets the flag.

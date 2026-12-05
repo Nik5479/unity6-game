@@ -386,6 +386,14 @@ public class AudioManager : MonoBehaviour
         m.Play2D(kUiClick, 0.8f, 1f);
     }
 
+    /// <summary>Monster roar at a 3D position (Phase 8 attack).</summary>
+    public static void PlayMonsterRoar(Vector3 position)
+    {
+        AudioManager m = Instance;
+        if (m == null) return;
+        m.Play3D(kMonsterRoar, position, 1f, Random.Range(0.95f, 1.05f));
+    }
+
     /// <summary>Game-over sting (heartbeat trailer) + monster roar.
     /// Call once when the monster gets in.</summary>
     public static void PlayGameOverSting()

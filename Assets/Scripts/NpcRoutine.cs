@@ -35,6 +35,16 @@ using UnityEngine;
 /// from (6.5, 10.5) (inside House_2) to (1.5, 10.5) on 2026-11-09,
 /// Meera's waypoints are (2, 8) and (-3, 9), Pujari's is (3.5, -8.5).
 /// The walkGoal + watchdog fixes above stay as the safety net.
+/// PHASE 8 (2026-12-05, Worker B): night possession. Walking villagers
+/// (NOT idleOnly — Mukhiya never possesses) stop their day routine at
+/// night and become possessed: they sense the player (sight 10 m / 150
+/// deg cone + line of sight, hearing a run > 5.0 m/s within 14 m — the
+/// monster's thresholds), shamble after him at 3.8 m/s, and deal 15
+/// damage on touch (1.5 s cooldown each). Unsensed for 5 s they patrol
+/// the chowk; at dawn they walk home first, then resume the day
+/// routine. Day behaviour is byte-identical: the possessed branch only
+/// replaces the old go-home-at-night branch for walking villagers, and
+/// the day wander / pause / watchdog code below is untouched.
 /// </summary>
 public class NpcRoutine : MonoBehaviour
 {
@@ -67,9 +77,35 @@ public class NpcRoutine : MonoBehaviour
     private float walkT;
     private const float kMaxTripTime = 12f;
 
+    // PHASE 8 (Worker B): night possession.
+    // Test hook (read-only): true while this villager is possessed.
+    public bool IsPossessed { get; private set; }
+    private float dayWalkSpeed; // day walkSpeed, restored at dawn
+    private bool returningHome; // dawn: walk home first, then day routine
+    private bool possessionAnnounced; // subtitle fires once per villager
+    private float loseSenseT; // seconds since the player was last sensed
+    private float damageCooldownT; // per-villager touch-damage cooldown
+    private PlayerController cachedPc; // cached for the hearing check
+    private int possWpIndex; // chowk-patrol waypoint index
+    private const float kPossessedSpeed = 3.8f; // shamble speed (m/s)
+    private const float kPossessedSight = 10f; // sight range (m)
+    private const float kPossessedHearSpeed = 5.0f; // run speed that is heard
+    private const float kPossessedHearRange = 14f; // hearing range (m)
+    private const float kPossessedTouch = 1.2f; // touch-damage range (m)
+    private const float kDamageCooldown = 1.5f; // touch-damage cooldown (s)
+    private const float kLoseSenseDelay = 5f; // unsensed time before patrol
+    // Chowk patrol waypoints (world XZ, y ignored) — shambling patrol
+    // while possessed and the player has not been sensed for 5 s.
+    private static readonly Vector3[] kPossessedPatrol = new Vector3[]
+    {
+        new Vector3(0f, 0f, 0f), new Vector3(2f, 0f, 4f),
+        new Vector3(-2f, 0f, 4f), new Vector3(0f, 0f, 8f),
+    };
+
     void Start()
     {
         baseScale = transform.localScale;
+        dayWalkSpeed = walkSpeed; // PHASE 8: restored at dawn
         if (home == Vector3.zero) home = transform.position;
         cycle = Object.FindFirstObjectByType<DayNightCycle>();
         GameObject p = GameObject.Find("Player");
@@ -119,17 +155,42 @@ public class NpcRoutine : MonoBehaviour
             return;
         }
 
+        // PHASE 8 (Worker B): at night the walking villagers do NOT go
+        // home any more — they become possessed (see UpdatePossessed).
+        // idleOnly villagers (Mukhiya) returned above and never reach
+        // this branch, exactly as before.
         if (night)
         {
-            // Go home and stay there. Arrival is measured against walkGoal
-            // (the reachable point near home), not raw home — same
-            // relocation rule as the day trips — and the watchdog applies,
-            // so a sealed home can never freeze the NPC either.
+            UpdatePossessed(dt);
+            return;
+        }
+
+        // PHASE 8 (Worker B): dawn — possession ends, day speed is
+        // restored, and the villager walks home FIRST before resuming
+        // the day waypoints.
+        if (IsPossessed)
+        {
+            IsPossessed = false;
+            walkSpeed = dayWalkSpeed;
+            returningHome = true;
+            walking = false;
+            walkT = 0f;
+            path.Clear();
+            pathIdx = 0;
+            repathT = 0f;
+            walkGoal = home;
+        }
+        if (returningHome)
+        {
+            // Same arrival + watchdog rules as the old go-home branch
+            // (arrival against walkGoal, not raw home).
             WalkTo(home, dt);
             if (Vector3.Distance(Flat(transform.position), Flat(walkGoal)) < 0.6f)
             {
+                returningHome = false;
                 walking = false;
                 walkT = 0f;
+                pauseT = Random.Range(2f, 5f);
                 FacePlayerIfNear(dt);
             }
             else
@@ -140,10 +201,12 @@ public class NpcRoutine : MonoBehaviour
                 {
                     Debug.LogWarning("[NpcRoutine] " + gameObject.name
                         + " could not reach home " + home + " in "
-                        + kMaxTripTime + "s — standing at "
-                        + transform.position + " for the night.");
+                        + kMaxTripTime + "s after dawn — resuming day routine from "
+                        + transform.position + ".");
+                    returningHome = false;
                     walking = false;
                     walkT = 0f;
+                    pauseT = Random.Range(2f, 4f);
                 }
             }
             return;
@@ -193,6 +256,145 @@ public class NpcRoutine : MonoBehaviour
         walkGoal = pathTarget;
         walkT = 0f;
         walking = true;
+    }
+
+    // PHASE 8 (Worker B): possessed night behaviour. The first call of
+    // the night flips the villager into possession (shamble speed
+    // applied, day speed saved in Start) and fires the one-time
+    // subtitle. Sensed -> shamble at the player (A* WalkTo, same as
+    // day) and deal 15 touch damage inside 1.2 m (1.5 s cooldown).
+    // Unsensed for 5 s -> shamble a patrol around the chowk. Dawn is
+    // handled by Update (possession ends, walk home first).
+    // "NEVER ENTER THE PLAYER HOUSE": WalkTo uses A* + VillageColliders
+    // and the CLOSED door is a registered blocker — but DoorController
+    // unregisters that block while the door is OPEN, and the doorway
+    // (z 7.05-8.15 in the east wall) is then a real A* opening, so the
+    // door alone does NOT guarantee it. The hard guarantee is the
+    // IsInsidePlayerHouse guard on the chase below: a player inside the
+    // house is never chased, in any door state. (Verified by reading
+    // DoorController.cs + RegisterHouseDoorGap, not by a playtest.)
+    private void UpdatePossessed(float dt)
+    {
+        if (!IsPossessed)
+        {
+            IsPossessed = true;
+            walkSpeed = kPossessedSpeed;
+            walking = false;
+            pauseT = 0f;
+            loseSenseT = 0f;
+            possWpIndex = 0;
+            path.Clear();
+            pathIdx = 0;
+            repathT = 0f;
+            if (!possessionAnnounced)
+            {
+                possessionAnnounced = true;
+                if (GameManager.Instance != null)
+                {
+                    GameManager.Instance.ShowSubtitle(
+                        gameObject.name + " ki aankhein... kuch theek nahi hai...", 4f);
+                }
+            }
+        }
+        if (damageCooldownT > 0f) damageCooldownT -= dt;
+
+        // PHASE 8 (Worker B): chase ONLY while the player is outside
+        // the house. A player inside is never chased — this is the hard
+        // "never enter the house" guarantee (see the comment above):
+        // the closed-door block alone does not hold when the door is
+        // open, so the chase itself stops at the threshold. A sensed
+        // player who steps inside is treated as lost (loseSenseT grows
+        // below, patrol resumes after 5 s).
+        if (CanSensePlayer() && !GameManager.IsInsidePlayerHouse(player.position))
+        {
+            loseSenseT = 0f;
+            walking = true;
+            WalkTo(player.position, dt);
+            if (Vector3.Distance(Flat(transform.position), Flat(player.position)) < kPossessedTouch
+                && damageCooldownT <= 0f)
+            {
+                damageCooldownT = kDamageCooldown;
+                // HealthSystem is Worker A's file (Phase 8); null-guarded
+                // so this file still runs without it.
+                if (GameManager.Instance != null && GameManager.Instance.health != null)
+                {
+                    GameManager.Instance.health.TakeDamage(15, gameObject.name);
+                }
+            }
+            return;
+        }
+
+        loseSenseT += dt;
+        if (loseSenseT < kLoseSenseDelay)
+        {
+            // Lost him a moment ago — hold position, still possessed.
+            walking = false;
+            FacePlayerIfNear(dt);
+            return;
+        }
+
+        // Shambling patrol around the chowk (same trip rules as day:
+        // arrival against walkGoal, watchdog abandons a stuck trip).
+        if (walking)
+        {
+            WalkTo(pathTarget, dt);
+            if (Vector3.Distance(Flat(transform.position), Flat(walkGoal)) < 0.5f)
+            {
+                walking = false;
+                pauseT = Random.Range(0.5f, 1.5f);
+            }
+            else
+            {
+                walkT += dt;
+                if (walkT > kMaxTripTime)
+                {
+                    walking = false;
+                    pauseT = Random.Range(0.5f, 1.5f);
+                    walkT = 0f;
+                    possWpIndex = (possWpIndex + 1) % kPossessedPatrol.Length;
+                }
+            }
+            return;
+        }
+        pauseT -= dt;
+        FacePlayerIfNear(dt);
+        if (pauseT > 0f) return;
+        possWpIndex = (possWpIndex + 1) % kPossessedPatrol.Length;
+        pathTarget = kPossessedPatrol[possWpIndex];
+        path.Clear();
+        pathIdx = 0;
+        repathT = 0f;
+        walkGoal = pathTarget;
+        walkT = 0f;
+        walking = true;
+    }
+
+    // PHASE 8 (Worker B): the monster's senses, retuned for a villager
+    // (MonsterKnock.CanSensePlayer). Sight is 10 m (monster: 20 m) in
+    // a 150-degree cone (half-angle 75 deg) with a clear line of sight;
+    // hearing is a run (> 5.0 m/s — Jog at 4.5 stays quiet) within
+    // 14 m. No proximity sense: unlike the monster, a possessed
+    // villager does not feel a silent player at arm's length — he must
+    // see or hear him. (Deliberate, per the Phase 8 brief.)
+    private bool CanSensePlayer()
+    {
+        if (player == null) return false;
+        Vector3 toPlayer = Flat(player.position) - Flat(transform.position);
+        float dist = toPlayer.magnitude;
+        if (cachedPc == null) cachedPc = player.GetComponent<PlayerController>();
+        if (cachedPc != null && cachedPc.CurrentSpeed > kPossessedHearSpeed
+            && dist < kPossessedHearRange) return true;
+        if (dist < kPossessedSight)
+        {
+            float angle = Vector3.Angle(transform.forward, toPlayer);
+            if (angle < 75f && VillagePathfinder.HasLineOfSight(
+                    transform.position + Vector3.up * 2f,
+                    player.position + Vector3.up * 1.2f, 0.45f))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ROUND 6 (aar-paar): unregister my dynamic blocker when I go away
