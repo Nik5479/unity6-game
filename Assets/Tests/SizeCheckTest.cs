@@ -282,7 +282,7 @@ public class SizeCheckTest
                 }
                 else
                 {
-                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs x 2 cameras (ground + high, clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), village-interior (camera inside the village |20| boundary), tractor sightline (clearance > 0.01 m) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
+                    Assert.Fail("banyan: no pose from 16 bearings x 9 standoffs x 2 cameras (ground + mid, clear..clear+16) passes the gates — PoseClear, canopy clearance (camera outside the tree bounds + 1.5 m margin), village-interior (camera inside the village |20| boundary), tractor sightline (clearance > 0.01 m) AND a projectable framing rect; see rejection lines above. No fallback to a tractor-blocked, canopy-fringe or unframable photo.");
                 }
             }
             for (int si = 0; si < 4 && usedSide < 0; si++)
@@ -693,26 +693,25 @@ public class SizeCheckTest
         // frame top. clear+16 puts the camera ~28 m from the centre;
         // the score below picks the best passing distance, it does not
         // force the farthest one.
-        // FIXUP 7 (2026-12-05, CI run 47494308327): two camera
-        // configs per bearing/standoff. The ground camera (4 m back,
-        // 1.7 m up, lookTarget = midpoint of player chest and tree
-        // point) can never photograph this tree: the tree sits at the
-        // east edge (19, 5) with House_2 (11.55 m wide, 5.5 m tall)
-        // directly west of it and the haveli (8 m) south-west, so
-        // every ground ray to the tree crosses a roof, and the
-        // lookTarget itself lands inside House_2's padded footprint
-        // for most standoffs (144/144 ground candidates rejected in
-        // run 47494308327: 78 canopy, 44 building, 21 jungle-side,
-        // 1 tractor). The high camera (8 m back, 12 m up, lookTarget
-        // = the tree point at 35% height) looks DOWN over the roofs
-        // at the sun-lit canopy top — the Phase 5 diagnosis was that
-        // a ground camera sees the unlit canopy UNDERSIDE, so the
-        // high shot should also read brighter. The score below picks
-        // the best passing config; the gates are identical.
+        // FIXUP 8 (2026-12-05, CI run 47497444962 attempt 2): the high
+        // camera is REPLACED by a mid camera. The 12 m high camera
+        // DID find a pose (bearing 0 deg, standoff 13.9 m, framing
+        // score 0.781, treeH 0.55) — but the RENDERED Nilesh is only
+        // 35.7 px (< 64.8): from 12.5 m up the camera looks down so
+        // steeply at Nilesh that foreshortening shrinks him to
+        // nothing, and no back distance fixes it (at H=9 m the
+        // Nilesh-size equation has no solution — the height dominates
+        // the distance). The mid camera (8 m back, 5 m up, aim at the
+        // tree's 60% height) threads the needle: the ray ASCENDS from
+        // 5.5 m to 7.8 m, so it stays above House_2's 5.9 m padded
+        // roof for the whole crossing, while the lower height keeps
+        // Nilesh at ~70 px (above the 64.8 bar). The ground camera is
+        // unchanged (eye-level, midpoint aim). Same gates, best score
+        // wins; rejection lines name the camera config.
         float[][] camConfigs = new float[][]
         {
             new float[] { 4.0f, 1.7f },   // ground: eye-level, midpoint aim
-            new float[] { 8.0f, 12.0f },  // high: 12.5 m up, tree-point aim
+            new float[] { 8.0f, 5.0f },   // mid: 5.5 m up, tree-60% aim
         };
         string bestCamTag = "";
         float[] standoffs = new float[] { clear, clear + 2.0f, clear + 4.0f, clear + 6.0f, clear + 8.0f,
@@ -733,16 +732,19 @@ public class SizeCheckTest
                 pp.y = 0.5f;
                 for (int mc = 0; mc < camConfigs.Length; mc++)
                 {
-                    string camTag = mc == 0 ? "ground" : "high";
+                    string camTag = mc == 0 ? "ground" : "mid";
                     Vector3 cp = pp + dir * camConfigs[mc][0] + new Vector3(0f, camConfigs[mc][1], 0f);
                     Vector3 chest = pp + new Vector3(0f, 1.2f, 0f);
                     Vector3 objPoint = new Vector3(b.center.x, b.min.y + h * 0.35f, b.center.z);
-                    // FIXUP 7: the high camera aims at the tree point, not the
-                    // midpoint — a midpoint aim drags the ray down through the
-                    // houses (the ray ends inside House_2); the tree point
-                    // keeps the ray above the roofs. The ground camera keeps
-                    // the midpoint aim (Nilesh centred with the tree).
-                    Vector3 lt = mc == 0 ? (chest + objPoint) * 0.5f : objPoint;
+                    Vector3 objPointHigh = new Vector3(b.center.x, b.min.y + h * 0.6f, b.center.z);
+                    // FIXUP 8: the mid camera aims at the tree's 60%
+                    // height, not the 35% point — aiming low drags the
+                    // ray down through House_2's roof; aiming at 60%
+                    // (7.8 m) makes the ray ASCEND from the 5.5 m
+                    // camera, staying above the 5.9 m padded roof.
+                    // The ground camera keeps the midpoint aim (Nilesh
+                    // centred with the tree).
+                    Vector3 lt = mc == 0 ? (chest + objPoint) * 0.5f : objPointHigh;
                     if (!PoseClear(pp, cp, lt, "Tree_Banyan", buildings, buildingNames, canopies))
                     {
                         Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "

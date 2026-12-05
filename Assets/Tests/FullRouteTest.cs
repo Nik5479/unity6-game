@@ -1696,61 +1696,77 @@ public class FullRouteTest
     // walking NPC (possessed villagers sense within 10 m), walkable.
     private Vector3 PickHidingSpot(Vector3 monPos)
     {
-        Vector3[] candidates = new Vector3[]
-        {
-            new Vector3(14f, 0f, -14f), new Vector3(-14f, 0f, -14f),
-            new Vector3(14f, 0f, 14f), new Vector3(-14f, 0f, 14f),
-            new Vector3(-18f, 0f, 0f), new Vector3(18f, 0f, 0f),
-        };
+        // FIXUP 8 (2026-12-05, CI run 47497444962 attempt 2): the 6
+        // fixed corners are all unusable — every far corner sits
+        // inside or on the edge of a house (House_5, House_8, the
+        // haveli, the school), so CanMoveTo rejects them, and the
+        // only corner that passes CanMoveTo ((14, -14)) is 12.5 m
+        // from the monster, under the 16 m filter — fixup 7's loud
+        // assert fired ("no candidate is >16 m"). So the candidates
+        // are now a 3 m grid over the whole village [-18, 18]^2
+        // (169 points) PLUS the 6 corners: the grid finds the open
+        // ground (lanes, chowk edges, field margins) that the fixed
+        // corners miss. Same gates as before: CanMoveTo (0.45 m) AND
+        // >16 m from the monster (the 15 m lose-trail gate + outside
+        // the 14 m hearing range). Scoring maximises the distance to
+        // the nearest threat — NPCs AND the monster's patrol
+        // waypoints (chowk (0,0), north lane (0,10), temple approach
+        // (-3.5,-8)): hiding on the patrol route would put the
+        // monster within 4 m during its post-search patrol.
         System.Type colType = FindType("VillageColliders");
         MethodInfo canMove = colType != null ? colType.GetMethod("CanMoveTo", BindingFlags.Public | BindingFlags.Static) : null;
         System.Type npcType = FindType("NpcRoutine");
-        List<Vector3> npcPos = new List<Vector3>();
+        List<Vector3> threatPos = new List<Vector3>();
         if (npcType != null)
         {
             foreach (Object o in Object.FindObjectsOfType(npcType))
             {
                 Component c = o as Component;
-                if (c != null) npcPos.Add(c.transform.position);
+                if (c != null) threatPos.Add(c.transform.position);
             }
         }
+        threatPos.Add(new Vector3(0f, 0f, 0f));
+        threatPos.Add(new Vector3(0f, 0f, 10f));
+        threatPos.Add(new Vector3(-3.5f, 0f, -8f));
+        List<Vector3> candidates = new List<Vector3>();
+        for (int gx = -18; gx <= 18; gx += 3)
+            for (int gz = -18; gz <= 18; gz += 3)
+                candidates.Add(new Vector3(gx, 0f, gz));
+        candidates.Add(new Vector3(14f, 0f, -14f));
+        candidates.Add(new Vector3(-14f, 0f, -14f));
+        candidates.Add(new Vector3(14f, 0f, 14f));
+        candidates.Add(new Vector3(-14f, 0f, 14f));
+        candidates.Add(new Vector3(-18f, 0f, 0f));
+        candidates.Add(new Vector3(18f, 0f, 0f));
         Vector3 best = candidates[0];
         float bestScore = -1f;
+        int tested = 0;
         foreach (Vector3 c in candidates)
         {
             if (canMove != null && !(bool)canMove.Invoke(null, new object[] { c, 0.45f })) continue;
-            // FIXUP 7 (2026-12-05, CI run 47494308327): the hide spot
-            // MUST be >16 m from the monster. The game's lose-trail
-            // rule (MonsterKnock stage 3) only gives up after 4 s
-            // unsensed AND distance > 15 m — run 47494308327 picked
-            // (14, -14), only 12.8 m from the monster, so the timer
-            // could never fire; the monster walked to lastSeenPos (the
-            // hide spot, set during the chase's hearing window) and
-            // caught the player there (Health 66 -> 32 -> 0). 16 m is
-            // also outside the 14 m hearing range (CurrentSpeed > 5),
-            // so the monster cannot hear the player during the
-            // run-to-still speed decay either. Candidates under 16 m
-            // are skipped, not scored — if none passes, the test fails
-            // loudly below instead of hiding at an unhideable spot.
+            // FIXUP 7 (2026-12-05): the hide spot MUST be >16 m from
+            // the monster (the 15 m lose-trail gate + outside the
+            // 14 m hearing range). Candidates under 16 m are skipped,
+            // not scored.
             float monDist = FlatDist(c, monPos);
             if (monDist <= 16f) continue;
+            tested++;
             float score = monDist;
-            foreach (Vector3 np in npcPos) score = Mathf.Min(score, FlatDist(c, np));
+            foreach (Vector3 np in threatPos) score = Mathf.Min(score, FlatDist(c, np));
             if (score > bestScore)
             {
                 bestScore = score;
                 best = c;
             }
         }
-        // FIXUP 7: no candidate is >16 m from the monster — the hide
-        // cannot be verified from this chase end state (the monster
-        // ended too central). Fail loudly: hiding is untestable here,
-        // not passed.
+        // FIXUP 7: no candidate is >16 m from the monster AND walkable
+        // — the hide cannot be verified from this chase end state.
+        // Fail loudly: hiding is untestable here, not passed.
         Assert.IsTrue(bestScore > 0f,
-            "[FullRouteTest] PickHidingSpot: no candidate is >16 m from the monster (monster at " + monPos
-            + ") — the lose-trail gate (>15 m) cannot be met from this chase end state, so hiding cannot be verified");
+            "[FullRouteTest] PickHidingSpot: no grid candidate is >16 m from the monster (monster at " + monPos
+            + ", " + tested + " walkable-and-far candidates tested) — the lose-trail gate (>15 m) cannot be met from this chase end state, so hiding cannot be verified");
         Debug.Log("[FullRouteTest] Hiding spot " + best + " (nearest threat " + bestScore.ToString("F1")
-            + " m away, monster " + FlatDist(best, monPos).ToString("F1") + " m away)");
+            + " m away, monster " + FlatDist(best, monPos).ToString("F1") + " m away, " + tested + " candidates passed the gates)");
         return best;
     }
 
