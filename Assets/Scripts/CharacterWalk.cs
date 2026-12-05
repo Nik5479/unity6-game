@@ -45,7 +45,8 @@ public class CharacterWalk : MonoBehaviour
         if (k > 0.02f && stepIndex != m_lastStepIndex)
         {
             m_lastStepIndex = stepIndex;
-            AudioManager.PlayFootstep(transform.position);
+            // PHASE 9: surface decided explicitly at the call site.
+            AudioManager.PlayFootstep(transform.position, AudioManager.SurfaceAt(transform.position));
         }
 
         // Bob: small vertical bounce while walking, tiny breathing when idle.

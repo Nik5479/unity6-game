@@ -268,6 +268,12 @@ public class MonsterKnock : MonoBehaviour
             t = 0f;
             knocksDone = 0;
             nextKnockAt = 1.2f;
+            // PHASE 9: the chase STARTS here (stage 1/2 -> 3) — one
+            // low roar cue at the monster's position. This is the ONLY
+            // PlayMonsterApproach call site: patrol (stage 6) and search
+            // (stage 7) re-entries into stage 3, and the mid-knock
+            // chaseMode flip inside stage 3, deliberately get no call.
+            AudioManager.PlayMonsterApproach(monster.position);
             // FIXUP 1 (SearchAfterLosingPlayer): seed lastSeenPos here so
             // the stage 3 chase never steers at a stale value (kLair) on
             // its first unsensed frame — the stage 6 -> 3 entry already
@@ -590,8 +596,12 @@ public class MonsterKnock : MonoBehaviour
 
     private void Knock(int index)
     {
-        AudioManager.PlayKnock(door != null ? door.transform.position : transform.position);
-        AudioManager.PlayWhisperLine(index); // no-op until user records whisper_1/2/3.ogg
+        // PHASE 9: the whisper plays AT the door (same position as the
+        // knock), not at the camera — the mimicked voice comes from the
+        // door. Still a safe no-op until whisper_1/2/3.ogg exist.
+        Vector3 doorPos = door != null ? door.transform.position : transform.position;
+        AudioManager.PlayKnock(doorPos);
+        AudioManager.PlayWhisperLine(index, doorPos);
         if (door != null)
         {
             door.Shake(0.8f);

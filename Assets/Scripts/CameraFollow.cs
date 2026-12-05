@@ -113,6 +113,11 @@ public class CameraFollow : MonoBehaviour
     //       FinishBuild, so the final list covers every structure.
     public float dragSensitivityYaw = 0.12f;
     public float dragSensitivityPitch = 0.05f;
+    // PHASE 9 (Worker B): user sensitivity multiplier (0.5..2.0,
+    // default 1.0, persisted by MobileControls as "FV_Sensitivity").
+    // Multiplies the drag rates in ApplyDragDelta; the base 0.12 /
+    // 0.05 values and the framing above are untouched.
+    public static float SensitivityMultiplier = 1f;
     public float dragDeadZonePx = 2f;
     public float dragSmoothRate = 10f;
     public float minPitch = -5f;
@@ -566,8 +571,8 @@ public class CameraFollow : MonoBehaviour
     public void ApplyDragDelta(Vector2 delta)
     {
         if (delta.magnitude < dragDeadZonePx) return;
-        targetYaw -= delta.x * dragSensitivityYaw;
-        targetPitch = Mathf.Clamp(targetPitch + delta.y * dragSensitivityPitch, minPitch, maxPitch);
+        targetYaw -= delta.x * dragSensitivityYaw * SensitivityMultiplier;
+        targetPitch = Mathf.Clamp(targetPitch + delta.y * dragSensitivityPitch * SensitivityMultiplier, minPitch, maxPitch);
         lastManualDragTime = Time.time;
     }
 

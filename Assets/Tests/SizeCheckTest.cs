@@ -283,7 +283,7 @@ public class SizeCheckTest
                 }
                 else
                 {
-                    Assert.Fail("banyan: no tractor-clear pose from 16 bearings x 4 standoffs (clear..clear+6) — every PoseClear-passing pose has the tractor across the camera->player sightline; see rejection lines above. No fallback to a tractor-blocked photo.");
+                    Assert.Fail("banyan: no pose from 16 bearings x 4 standoffs (clear..clear+6) passes BOTH gates — tractor sightline (clearance > 0.01 m) AND canopy clearance (camera outside the tree bounds + 1.5 m margin); see rejection lines above. No fallback to a tractor-blocked or canopy-fringe photo.");
                 }
             }
             for (int si = 0; si < 4 && usedSide < 0; si++)
@@ -565,6 +565,23 @@ public class SizeCheckTest
     // passes both gates. The tractor obstacle is its live renderer
     // bounds when the Tractor object exists, else a 2.5 m sphere
     // (radius 1.25 m) centred at (16, 1.25, 15).
+    // PHASE 9 (Worker C) — CANOPY CLEARANCE: the size-banyan photo is
+    // STILL WEAK — the camera sits inside the canopy fringe and giant
+    // leaves fill the frame (verified by eye on run 47469523432).
+    // PoseClear's canopy-sphere gate cannot catch this: the sphere is
+    // centred high in the crown (centre.y + size.y * 0.1), so a low
+    // camera at y ~2.2 m standing under the fringe passes the sphere
+    // check while sitting inside the leaves. The exclusion volume is
+    // the FULL tree Bounds expanded by a 1.5 m margin (Expand(3.0f)
+    // grows the size by 3 m total, i.e. 1.5 m per side) — any pose
+    // whose CAMERA lies inside it is rejected outright. The tractor
+    // rule stays FIRST: a pose must pass BOTH gates. Survivors are
+    // scored by tractor clearance first (unchanged) and by
+    // camera-to-canopy distance second (prefer larger; the canopy
+    // distance is PointAABBDistance from the camera to the unexpanded
+    // tree Bounds, 0 when inside) — the canopy term breaks near-ties
+    // (within 0.05 m of tractor clearance), it never overrules a
+    // clearly better tractor clearance.
     private static bool TryBanyanBestPose(Bounds b, float h, Vector3 toCentre,
         System.Collections.Generic.List<Bounds> buildings,
         System.Collections.Generic.List<string> buildingNames,
@@ -585,9 +602,16 @@ public class SizeCheckTest
         float tractorSphereR = 1.25f;
         Debug.Log("[SizeCheck] banyan tractor obstacle: "
             + (hasTractorBounds ? ("live bounds " + tractorBounds) : ("fallback 2.5 m sphere at " + tractorSphereC)));
+        // PHASE 9 (Worker C): canopy exclusion volume — full tree Bounds
+        // + 1.5 m margin per side (see the method comment above).
+        Bounds canopyExclusion = b;
+        canopyExclusion.Expand(3.0f);
+        Debug.Log("[SizeCheck] banyan canopy exclusion: " + canopyExclusion
+            + " (tree bounds " + b + " + 1.5 m margin)");
         float[] standoffs = new float[] { clear, clear + 2.0f, clear + 4.0f, clear + 6.0f };
         bool found = false;
         float bestStandoff = 0f;
+        float bestCanopyDist = -1f;
         for (int ms = 0; ms < standoffs.Length; ms++)
         {
             for (int mb = 0; mb < 16; mb++)
@@ -607,6 +631,17 @@ public class SizeCheckTest
                         + standoffs[ms].ToString("F1") + " m rejected by PoseClear (see rejection line above)");
                     continue;
                 }
+                // PHASE 9 (Worker C): canopy-clearance gate — the camera
+                // must stand OUTSIDE the tree bounds + 1.5 m margin.
+                // A camera inside the fringe fills the frame with
+                // leaves no matter how clear the tractor sightline is.
+                if (canopyExclusion.Contains(cp))
+                {
+                    Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
+                        + standoffs[ms].ToString("F1") + " m canopy-BLOCKED (camera " + cp
+                        + " inside canopy exclusion " + canopyExclusion + ")");
+                    continue;
+                }
                 float score = TractorSightlineClearance(cp, pp, tractorBounds, hasTractorBounds,
                     tractorSphereC, tractorSphereR);
                 if (score <= 0.01f)
@@ -616,12 +651,19 @@ public class SizeCheckTest
                         + score.ToString("F2") + " m)");
                     continue;
                 }
+                // PHASE 9 (Worker C): canopy distance is the secondary
+                // score — distance from the camera to the unexpanded
+                // tree Bounds (PointAABBDistance, 0 when inside).
+                float canopyDist = PointAABBDistance(cp, b);
                 Debug.Log("[SizeCheck] banyan bearing " + (mb * 22.5f).ToString("F1") + " deg standoff "
-                    + standoffs[ms].ToString("F1") + " m tractor clearance " + score.ToString("F2") + " m");
-                if (!found || score > bestScore)
+                    + standoffs[ms].ToString("F1") + " m tractor clearance " + score.ToString("F2")
+                    + " m canopy distance " + canopyDist.ToString("F2") + " m");
+                if (!found || score > bestScore + 0.05f
+                    || (Mathf.Abs(score - bestScore) <= 0.05f && canopyDist > bestCanopyDist))
                 {
                     found = true;
                     bestScore = score;
+                    bestCanopyDist = canopyDist;
                     bestStandoff = standoffs[ms];
                     playerPos = pp;
                     camPos = cp;
@@ -633,7 +675,8 @@ public class SizeCheckTest
         if (!found) return false;
         Debug.Log("[SizeCheck] banyan best pose: bearing " + (usedBearing * 22.5f).ToString("F1")
             + " deg standoff " + bestStandoff.ToString("F1") + " m tractor clearance "
-            + bestScore.ToString("F2") + " m player=" + playerPos + " cam=" + camPos);
+            + bestScore.ToString("F2") + " m canopy distance "
+            + bestCanopyDist.ToString("F2") + " m player=" + playerPos + " cam=" + camPos);
         return true;
     }
 

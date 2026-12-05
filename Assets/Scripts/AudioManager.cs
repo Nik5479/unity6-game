@@ -94,6 +94,26 @@ public class AudioManager : MonoBehaviour
     private float m_pendingCricketTarget;
     private float m_pendingAmbienceSeconds;
 
+    // PHASE 9 (2026-12-05): master volume + mute, persisted in
+    // PlayerPrefs ("FV_MasterVolume" 0..1, "FV_Muted" 0/1). Applied to
+    // AudioListener.volume, so it covers ambience loops, 2D and 3D
+    // sources alike. Loaded in Awake before any sound plays.
+    private float m_masterVolume = 1f;
+    private bool m_muted;
+    private const string kPrefMasterVolume = "FV_MasterVolume";
+    private const string kPrefMuted = "FV_Muted";
+
+    // PHASE 9: monster-approach cue throttle — PlayMonsterApproach
+    // ignores calls < 6 s after the last one (Time.time).
+    private float m_lastMonsterApproachT = -100f;
+
+    // PHASE 9 test hooks (public static, exact names matter): set in
+    // Play3D/Play2D only when the sound actually plays, never when a
+    // call is queued behind the load gate.
+    public static string LastPlayedFile { get; private set; }
+    public static Vector3 LastPlayedPosition { get; private set; }
+    public static bool LastPlayedIs3D { get; private set; }
+
     // ------------------------------------------------------------------
     // Bootstrap: create the persistent GameObject before the first scene.
     // ------------------------------------------------------------------
@@ -123,6 +143,12 @@ public class AudioManager : MonoBehaviour
             gameObject.AddComponent<AudioListener>();
         }
         gameObject.AddComponent<AudioListenerFollow>();
+
+        // PHASE 9: persisted master volume / mute, loaded BEFORE any
+        // sound plays (defaults: volume 1.0, unmuted).
+        m_masterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(kPrefMasterVolume, 1f));
+        m_muted = PlayerPrefs.GetInt(kPrefMuted, 0) != 0;
+        ApplyMasterVolume();
 
         m_ambienceWind = MakeSource("AmbienceWind", spatialBlend: 0f, loop: true, volume: 0f);
         m_ambienceCrickets = MakeSource("AmbienceCrickets", spatialBlend: 0f, loop: true, volume: 0f);
@@ -246,6 +272,10 @@ public class AudioManager : MonoBehaviour
         }
         AudioClip clip = GetClip(file);
         if (clip == null) return; // safe no-op until the clip has loaded
+        // PHASE 9 test hook: only set when the sound actually plays.
+        LastPlayedFile = file;
+        LastPlayedPosition = position;
+        LastPlayedIs3D = true;
         AudioSource src = m_3dPool[m_3dIndex];
         m_3dIndex = (m_3dIndex + 1) % m_3dPool.Count;
         src.transform.position = position;
@@ -263,6 +293,10 @@ public class AudioManager : MonoBehaviour
         }
         AudioClip clip = GetClip(file);
         if (clip == null) return;
+        // PHASE 9 test hook: only set when the sound actually plays.
+        LastPlayedFile = file;
+        LastPlayedPosition = Vector3.zero;
+        LastPlayedIs3D = false;
         m_2dSource.pitch = pitch;
         m_2dSource.PlayOneShot(clip, volume);
     }
@@ -281,6 +315,70 @@ public class AudioManager : MonoBehaviour
             if (s_instance == null) Bootstrap();
             return s_instance;
         }
+    }
+
+    // PHASE 9: AudioListener.volume is the master gain — it scales
+    // ambience loops, 2D and 3D sources alike. 0 while muted.
+    private void ApplyMasterVolume()
+    {
+        AudioListener listener = GetComponent<AudioListener>();
+        if (listener != null) listener.volume = m_muted ? 0f : m_masterVolume;
+    }
+
+    /// <summary>PHASE 9 test hook: true if the clip file loaded
+    /// (m_clips contains it). False before loading finishes or if the
+    /// file failed to load / does not exist.</summary>
+    public static bool IsClipLoaded(string file)
+    {
+        AudioManager m = Instance;
+        if (m == null || file == null) return false;
+        return m.m_clips.ContainsKey(file);
+    }
+
+    // ==================================================================
+    // PHASE 9 — MASTER VOLUME + MUTE (persisted in PlayerPrefs).
+    // ==================================================================
+
+    /// <summary>Master volume 0..1 (default 1.0). Applies to
+    /// AudioListener.volume, so ambience, 2D and 3D are all scaled.</summary>
+    public static float MasterVolume
+    {
+        get
+        {
+            AudioManager m = Instance;
+            return m != null ? m.m_masterVolume : 1f;
+        }
+    }
+
+    public static void SetMasterVolume(float v)
+    {
+        AudioManager m = Instance;
+        if (m == null) return;
+        m.m_masterVolume = Mathf.Clamp01(v);
+        PlayerPrefs.SetFloat(kPrefMasterVolume, m.m_masterVolume);
+        PlayerPrefs.Save();
+        m.ApplyMasterVolume();
+    }
+
+    /// <summary>True while muted (AudioListener.volume forced to 0).
+    /// Default false.</summary>
+    public static bool Muted
+    {
+        get
+        {
+            AudioManager m = Instance;
+            return m != null && m.m_muted;
+        }
+    }
+
+    public static void SetMuted(bool muted)
+    {
+        AudioManager m = Instance;
+        if (m == null) return;
+        m.m_muted = muted;
+        PlayerPrefs.SetInt(kPrefMuted, muted ? 1 : 0);
+        PlayerPrefs.Save();
+        m.ApplyMasterVolume();
     }
 
     // ==================================================================
@@ -356,18 +454,62 @@ public class AudioManager : MonoBehaviour
     }
 
     /// <summary>One footstep at the player's position. Alternates two
-    /// footstep clips with slight pitch variation.</summary>
-    public static void PlayFootstep() { PlayFootstep(Vector3.zero, false); }
+    /// footstep clips; pitch/volume vary by surface (see
+    /// PlayFootstep(Vector3, FootstepSurface)). The no-surface overload
+    /// decides the surface from the position via SurfaceAt.</summary>
+    public static void PlayFootstep()
+    {
+        AudioManager m = Instance;
+        if (m == null) return;
+        Vector3 pos = m.DefaultPosition();
+        PlayFootstep(pos, SurfaceAt(pos));
+    }
     public static void PlayFootstep(Vector3 position)
     {
-        PlayFootstep(position, true);
+        PlayFootstep(position, SurfaceAt(position));
     }
-    private static void PlayFootstep(Vector3 position, bool hasPosition)
+    /// <summary>One footstep at a position on a given surface. Same 2
+    /// clips, pitch/volume vary by surface: Mud vol 0.7 pitch
+    /// 0.94-1.06, Lane (packed dirt/stone) vol 0.8 pitch 1.0-1.12,
+    /// Wood (indoors) vol 0.55 pitch 1.08-1.2.</summary>
+    public static void PlayFootstep(Vector3 position, FootstepSurface surface)
     {
         AudioManager m = Instance;
         if (m == null) return;
         string file = (m.m_footstepAlt++ % 2 == 0) ? kFootstep1 : kFootstep2;
-        m.Play3D(file, hasPosition ? position : m.DefaultPosition(), 0.7f, Random.Range(0.94f, 1.06f));
+        float volume;
+        float pitch;
+        switch (surface)
+        {
+            case FootstepSurface.Lane:
+                volume = 0.8f;
+                pitch = Random.Range(1.0f, 1.12f);
+                break;
+            case FootstepSurface.Wood:
+                volume = 0.55f;
+                pitch = Random.Range(1.08f, 1.2f);
+                break;
+            default: // Mud
+                volume = 0.7f;
+                pitch = Random.Range(0.94f, 1.06f);
+                break;
+        }
+        m.Play3D(file, position, volume, pitch);
+    }
+
+    /// <summary>PHASE 9: pure function — which footstep surface a
+    /// position is on. Inside the player-house bounds -&gt; Wood; on the
+    /// NS lane (|x| &lt; 1.5), the EW lane (|z - 7| &lt; 1.5) or the
+    /// chowk (dist from (0,0) &lt; 3.6) -&gt; Lane; anywhere else -&gt; Mud.
+    /// House is checked first: the hut sits on the EW lane's z band,
+    /// so indoors must win over Lane.</summary>
+    public static FootstepSurface SurfaceAt(Vector3 pos)
+    {
+        if (GameManager.IsInsidePlayerHouse(pos)) return FootstepSurface.Wood;
+        if (Mathf.Abs(pos.x) < 1.5f) return FootstepSurface.Lane;
+        if (Mathf.Abs(pos.z - 7f) < 1.5f) return FootstepSurface.Lane;
+        if (new Vector2(pos.x, pos.z).magnitude < 3.6f) return FootstepSurface.Lane;
+        return FootstepSurface.Mud;
     }
 
     /// <summary>Pickup chime (food crate collected).</summary>
@@ -392,6 +534,20 @@ public class AudioManager : MonoBehaviour
         AudioManager m = Instance;
         if (m == null) return;
         m.Play3D(kMonsterRoar, position, 1f, Random.Range(0.95f, 1.05f));
+    }
+
+    /// <summary>PHASE 9: monster approach / chase cue — the same roar
+    /// clip, but low-volume (0.5) and slightly low-pitched (0.85) at
+    /// the monster's position, so a chase starting is audible before
+    /// the monster is on top of the player. Internally throttled:
+    /// calls less than 6 s after the last one are ignored. No new clip.</summary>
+    public static void PlayMonsterApproach(Vector3 position)
+    {
+        AudioManager m = Instance;
+        if (m == null) return;
+        if (Time.time - m.m_lastMonsterApproachT < 6f) return;
+        m.m_lastMonsterApproachT = Time.time;
+        m.Play3D(kMonsterRoar, position, 0.5f, 0.85f);
     }
 
     /// <summary>Game-over sting (heartbeat trailer) + monster roar.
@@ -433,6 +589,29 @@ public class AudioManager : MonoBehaviour
         }
         if (m.m_ambienceFade != null) m.StopCoroutine(m.m_ambienceFade);
         m.m_ambienceFade = m.StartCoroutine(m.FadeAmbience(0.45f, 0.32f, 3f));
+    }
+
+    /// <summary>PHASE 9: day ambience — wind loop only, volume 0.12,
+    /// no crickets. Same FadeAmbience path and the same pre-load
+    /// pending gate as StartNightAmbience, so a call before loading
+    /// finishes fades in once the clips exist instead of being lost.
+    /// The day -&gt; night switch works through FadeAmbience lerping
+    /// from the current volumes: StartNightAmbience stops the running
+    /// fade and lerps wind 0.12 -&gt; 0.45 while crickets fade 0 -&gt; 0.32.</summary>
+    public static void StartDayAmbience()
+    {
+        AudioManager m = Instance;
+        if (m == null) return;
+        if (!m.m_clipsLoaded)
+        {
+            m.m_pendingAmbience = true;
+            m.m_pendingWindTarget = 0.12f;
+            m.m_pendingCricketTarget = 0f;
+            m.m_pendingAmbienceSeconds = 3f;
+            return;
+        }
+        if (m.m_ambienceFade != null) m.StopCoroutine(m.m_ambienceFade);
+        m.m_ambienceFade = m.StartCoroutine(m.FadeAmbience(0.12f, 0f, 3f));
     }
 
     public static void StopNightAmbience()
@@ -489,9 +668,21 @@ public class AudioManager : MonoBehaviour
     {
         AudioManager m = Instance;
         if (m == null) return;
+        // Kept for compatibility: the old camera-position behaviour.
+        PlayWhisperLine(index, m.DefaultPosition());
+    }
+
+    /// <summary>PHASE 9: whisper line as a 3D sound AT the door
+    /// position (not the camera), so the mimicked voice comes from
+    /// the door the monster is knocking on. Safe no-op if the clip
+    /// file is missing (same as the old overload).</summary>
+    public static void PlayWhisperLine(int index, Vector3 doorPosition)
+    {
+        AudioManager m = Instance;
+        if (m == null) return;
         AudioClip clip = m.GetClip(kWhisperPrefix + (index + 1) + ".ogg");
         if (clip == null) return; // not recorded yet — subtitle already shows the line
-        m.Play3D(kWhisperPrefix + (index + 1) + ".ogg", m.DefaultPosition(), 1f, 0.92f);
+        m.Play3D(kWhisperPrefix + (index + 1) + ".ogg", doorPosition, 1f, 0.92f);
     }
 
     // ------------------------------------------------------------------

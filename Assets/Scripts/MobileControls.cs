@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.UI;
 
 /// <summary>
@@ -29,8 +30,20 @@ public class MobileControls : MonoBehaviour
     private Button lockButton;
     private Button actionButton;
     private float subtitleUntil;
-    private string subtitleQueued;
-    private float subtitleQueuedUntil;
+    // PHASE 9 (Worker B): real FIFO subtitle queue — the old single
+    // slot (subtitleQueued) silently DROPPED a third line arriving
+    // while one showed + one queued (e.g. the 4 back-to-back intro
+    // lines in VillageBuilder, of which only 2 ever showed). Every
+    // ShowSubtitle line is now enqueued and drained in order; nothing
+    // is ever dropped. ShowSubtitleNow still clears the whole queue.
+    private struct SubtitleLine
+    {
+        public string text;
+        public float duration;
+    }
+    private readonly Queue<SubtitleLine> subtitleQueue = new Queue<SubtitleLine>();
+    // Lines waiting to show, NOT counting the one currently showing.
+    public int SubtitleQueueCount { get { return subtitleQueue.Count; } }
     // ROUND 4 DOOR: proximity prompt for the house door (there was NO
     // prompt at all — the player never learned the hand button opens
     // the door). DoorPromptActive is the test-visible state.
@@ -66,6 +79,44 @@ public class MobileControls : MonoBehaviour
     private float lastHealthFrac = 1f;
     private float lastStaminaFrac = 1f;
     private const float kBarWidth = 220f;
+    // PHASE 9 (Worker B): torch battery bar (amber, under stamina) +
+    // pause menu + settings panel. All children of the SafeArea
+    // hudRoot; code-drawn only, same pattern as the existing HUD.
+    private Image torchFill;
+    private float lastTorchFrac = 1f;
+    private bool torchPulsing;
+    private float lastTorchPulseStep = -1f;
+    private static readonly Color kTorchColor = new Color(1f, 0.65f, 0.15f, 0.95f);
+    private static readonly Color kTorchLowColor = new Color(0.9f, 0.45f, 0.05f, 0.95f);
+    private static readonly Color kTorchBrightColor = new Color(1f, 0.85f, 0.3f, 1f);
+    // Torch battery fraction (0..1); 1 when no torch is wired.
+    public float TorchBatteryFrac
+    {
+        get
+        {
+            if (torch == null || torch.MaxBattery <= 0f) return 1f;
+            return Mathf.Clamp01(torch.BatteryLevel / torch.MaxBattery);
+        }
+    }
+    private GameObject pauseMenuPanel;
+    private Button settingsButton;
+    private Text settingsButtonLabel;
+    private GameObject settingsPanel;
+    private Button mediumQualityButton;
+    private Button highQualityButton;
+    private Text volumeValueText;
+    private Text sensitivityValueText;
+    private bool pauseMenuOpen;
+    // True while the pause menu panel is visible.
+    public bool IsPauseMenuOpen { get { return pauseMenuOpen; } }
+    // True while the settings panel inside the pause menu is open.
+    public bool IsSettingsOpen { get; private set; }
+    // Saved quality: 0 = Medium (default, exactly today's build),
+    // 1 = High. PlayerPrefs key "FV_Quality".
+    private int qualityHigh;
+    public int QualityLevel { get { return qualityHigh; } }
+    private const string kQualityPref = "FV_Quality";
+    private const string kSensitivityPref = "FV_Sensitivity";
 
     private static readonly Color kBtnColor = new Color(0.12f, 0.12f, 0.16f, 0.62f);
     private static readonly Color kBtnOnColor = new Color(0.85f, 0.55f, 0.15f, 0.85f);
@@ -206,11 +257,13 @@ public class MobileControls : MonoBehaviour
         {
             if (Time.time > subtitleUntil)
             {
-                if (subtitleQueued != null && Time.time < subtitleQueuedUntil)
+                // PHASE 9: drain the FIFO in order — each queued line
+                // shows for its own duration, then the next. Never drop.
+                if (subtitleQueue.Count > 0)
                 {
-                    subtitleText.text = subtitleQueued;
-                    subtitleUntil = subtitleQueuedUntil;
-                    subtitleQueued = null;
+                    SubtitleLine next = subtitleQueue.Dequeue();
+                    subtitleText.text = next.text;
+                    subtitleUntil = Time.time + next.duration;
                     if (subtitleGroup != null) subtitleGroup.alpha = 1f;
                 }
                 else
@@ -244,6 +297,15 @@ public class MobileControls : MonoBehaviour
         }
         // PHASE 8: health/stamina bars follow the live values.
         UpdateBars();
+        // PHASE 9: a game-over / survived banner must never sit under
+        // the pause menu — if the game ended while paused, hide the
+        // menu (GameOver/Survived show the centre banner themselves).
+        // Unreachable in practice (time is frozen while paused, so no
+        // death path can fire), but cheap insurance.
+        if (gameManager != null && gameManager.IsOver && pauseMenuOpen)
+        {
+            HidePauseMenu();
+        }
         // PHASE 7: dialogue choice keys — 1 = first option, 2 = second.
         if (IsDialogueChoiceActive)
         {
@@ -339,14 +401,16 @@ public class MobileControls : MonoBehaviour
         }
     }
 
+    // PHASE 9: enqueue the line — it shows after the current line
+    // (and any lines already waiting) finishes, in call order. The
+    // queue check keeps FIFO strict even if Update has not run yet
+    // this frame: a line must never jump ahead of a waiting line.
     public void ShowSubtitle(string text, float duration)
     {
         if (subtitleText == null) return;
-        if (Time.time < subtitleUntil)
+        if (Time.time < subtitleUntil || subtitleQueue.Count > 0)
         {
-            // A line is already showing — queue this one after it.
-            subtitleQueued = text;
-            subtitleQueuedUntil = subtitleUntil + duration;
+            subtitleQueue.Enqueue(new SubtitleLine { text = text, duration = duration });
             return;
         }
         subtitleText.text = text;
@@ -357,10 +421,11 @@ public class MobileControls : MonoBehaviour
     // PHASE 7: force-replace the subtitle immediately and clear any
     // queued line — dialogue lines must never wait behind a monster
     // subtitle. Used by DialogueManager (and to hide a line at once).
+    // PHASE 9: clears the whole FIFO queue (was: one slot).
     public void ShowSubtitleNow(string text, float duration)
     {
         if (subtitleText == null) return;
-        subtitleQueued = null;
+        subtitleQueue.Clear();
         subtitleText.text = text;
         subtitleUntil = Time.time + duration;
         if (subtitleGroup != null) subtitleGroup.alpha = 1f;
@@ -429,24 +494,119 @@ public class MobileControls : MonoBehaviour
     // button and the P key. SetPaused refuses to pause once the game is
     // over; unpausing never hides an end-of-game banner (guarded by
     // IsOver above — if pausing was refused, IsPaused is false AND
-    // IsOver is true, so HideCenter is skipped).
+    // IsOver is true, so HidePauseMenu is skipped and no menu shows).
+    // PHASE 9 (Worker B): pausing now shows the pause menu instead of
+    // the old centre "RUKA HUA — dobara dabao" text (that ShowCenter
+    // call is removed; ShowCenter/HideCenter themselves are untouched
+    // — GameOver/Survived banners still use them).
     private void TogglePause()
     {
         if (gameManager == null) return;
         gameManager.SetPaused(!gameManager.IsPaused);
         if (gameManager.IsPaused)
         {
-            ShowCenter("RUKA HUA — dobara dabao", false);
+            ShowPauseMenu();
         }
         else if (!gameManager.IsOver)
         {
-            HideCenter();
+            HidePauseMenu();
+        }
+    }
+
+    // PHASE 9: show the pause menu (dim panel + title + buttons).
+    // Settings always starts closed when the menu opens.
+    private void ShowPauseMenu()
+    {
+        pauseMenuOpen = true;
+        if (pauseMenuPanel != null) pauseMenuPanel.SetActive(true);
+        SetSettingsOpen(false);
+    }
+
+    // PHASE 9: hide the pause menu and the settings panel inside it.
+    private void HidePauseMenu()
+    {
+        pauseMenuOpen = false;
+        if (pauseMenuPanel != null) pauseMenuPanel.SetActive(false);
+        SetSettingsOpen(false);
+    }
+
+    // PHASE 9: open/close the settings panel inside the pause menu.
+    // The SETTINGS button label toggles to "WAPAS" while it is open.
+    private void SetSettingsOpen(bool open)
+    {
+        IsSettingsOpen = open;
+        if (settingsPanel != null) settingsPanel.SetActive(open);
+        if (settingsButtonLabel != null)
+        {
+            settingsButtonLabel.text = open ? "WAPAS" : "SETTINGS";
+        }
+    }
+
+    // PHASE 9: apply a quality level and persist it. 0 = Medium:
+    // quality level 1 + URP renderScale 0.8 — exactly today's build.
+    // 1 = High: quality level 2 + renderScale 1.0. Never below Medium.
+    // (QualitySettings.asset: Low 0 / Medium 1 / High 2, Android
+    // default 1; URP.asset m_RenderScale is 0.8 today.)
+    private void ApplyQuality(int level)
+    {
+        level = Mathf.Clamp(level, 0, 1);
+        qualityHigh = level;
+        PlayerPrefs.SetInt(kQualityPref, level);
+        PlayerPrefs.Save();
+        QualitySettings.SetQualityLevel(level == 1 ? 2 : 1);
+        try
+        {
+            UniversalRenderPipelineAsset urp =
+                QualitySettings.renderPipeline as UniversalRenderPipelineAsset;
+            if (urp != null) urp.renderScale = level == 1 ? 1.0f : 0.8f;
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[MobileControls] Could not set URP renderScale: " + e.Message);
+        }
+        UpdateQualityButtons();
+    }
+
+    // PHASE 9: the active quality button reads amber, the other dark.
+    private void UpdateQualityButtons()
+    {
+        if (mediumQualityButton != null)
+        {
+            Image img = mediumQualityButton.GetComponent<Image>();
+            if (img != null) img.color = qualityHigh == 0 ? kBtnOnColor : kBtnColor;
+        }
+        if (highQualityButton != null)
+        {
+            Image img = highQualityButton.GetComponent<Image>();
+            if (img != null) img.color = qualityHigh == 1 ? kBtnOnColor : kBtnColor;
+        }
+    }
+
+    // PHASE 9: apply a camera sensitivity multiplier (0.5..2.0) to
+    // CameraFollow.SensitivityMultiplier and persist it. When save is
+    // false (boot), the value is applied but not re-written.
+    private void ApplySensitivity(float value, bool save)
+    {
+        value = Mathf.Clamp(value, 0.5f, 2.0f);
+        CameraFollow.SensitivityMultiplier = value;
+        if (save)
+        {
+            PlayerPrefs.SetFloat(kSensitivityPref, value);
+            PlayerPrefs.Save();
+        }
+        if (sensitivityValueText != null)
+        {
+            sensitivityValueText.text = value.ToString("0.0") + "x";
         }
     }
 
     // PHASE 8 (Worker A): health (red) + stamina (yellow) bars. The
     // fill width follows the live fraction; writes are change-gated
     // (> 0.005) so a steady bar never dirties the HUD canvas.
+    // PHASE 9 (Worker B): same for the torch battery bar (amber, under
+    // stamina). Below 25% the fill pulses amber — the pulse colour is
+    // quantised to 20 steps and only written when the step changes, so
+    // the canvas is dirtied by the pulse ONLY while the battery is low.
     private void UpdateBars()
     {
         float hf = 1f;
@@ -468,6 +628,33 @@ public class MobileControls : MonoBehaviour
         {
             lastStaminaFrac = sf;
             staminaFill.rectTransform.sizeDelta = new Vector2(sf * kBarWidth, 0f);
+        }
+        float tf = TorchBatteryFrac;
+        if (torchFill != null && Mathf.Abs(tf - lastTorchFrac) > 0.005f)
+        {
+            lastTorchFrac = tf;
+            torchFill.rectTransform.sizeDelta = new Vector2(tf * kBarWidth, 0f);
+        }
+        if (torchFill != null)
+        {
+            if (tf < 0.25f)
+            {
+                float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 6f);
+                float step = Mathf.Round(pulse * 20f) / 20f;
+                if (Mathf.Abs(step - lastTorchPulseStep) > 0.001f)
+                {
+                    lastTorchPulseStep = step;
+                    torchFill.color = Color.Lerp(kTorchLowColor, kTorchBrightColor, step);
+                }
+                torchPulsing = true;
+            }
+            else if (torchPulsing)
+            {
+                // Recovered above 25%: steady amber again, one write.
+                torchPulsing = false;
+                lastTorchPulseStep = -1f;
+                torchFill.color = kTorchColor;
+            }
         }
     }
 
@@ -582,6 +769,10 @@ public class MobileControls : MonoBehaviour
             new Color(0.85f, 0.15f, 0.12f, 0.95f));
         staminaFill = MakeBar(hudRoot, "StaminaBar", new Vector2(16f, -110f),
             new Color(0.95f, 0.8f, 0.15f, 0.95f));
+        // PHASE 9 (Worker B): torch battery bar (warm amber), same
+        // 220 px width and MakeBar pattern, directly under stamina
+        // (health -92, stamina -110, torch -128, each 12 tall).
+        torchFill = MakeBar(hudRoot, "TorchBar", new Vector2(16f, -128f), kTorchColor);
 
         // Subtitle (bottom-centre, ABOVE the button row: y=210 clears the
         // joystick top (182) and RUN button top (165) — controls redesign
@@ -720,6 +911,129 @@ public class MobileControls : MonoBehaviour
         choiceLabelB = choiceButtonB.transform.Find("Label").GetComponent<Text>();
         choiceButtonB.onClick.AddListener(delegate { ChoicePicked(1); });
         choiceButtonB.gameObject.SetActive(false);
+
+        // PHASE 9 (Worker B): pause menu — built LAST so it renders on
+        // top of the rest of the HUD. Full-screen dim panel (blocks
+        // touches to the controls underneath while paused) + title +
+        // three buttons + the settings panel inside it. All children of
+        // the SafeArea hudRoot (notch-safe). Hidden until paused.
+        BuildPauseMenu(hudRoot);
+    }
+
+    // PHASE 9: pause menu + settings panel construction. Layout is in
+    // the 1280x720 reference space: title y +240, buttons +140 / +60 /
+    // -20 (320x64), settings panel centred (0, -205), 660x190.
+    private void BuildPauseMenu(Transform hudRoot)
+    {
+        GameObject dimGO = new GameObject("PauseMenu");
+        RectTransform dimRt = dimGO.AddComponent<RectTransform>();
+        dimRt.SetParent(hudRoot, false);
+        dimRt.anchorMin = Vector2.zero;
+        dimRt.anchorMax = Vector2.one;
+        dimRt.offsetMin = Vector2.zero;
+        dimRt.offsetMax = Vector2.zero;
+        Image dim = dimGO.AddComponent<Image>();
+        dim.color = new Color(0f, 0f, 0f, 0.6f);
+        ApplyUiMaterial(dim, false);
+        pauseMenuPanel = dimGO;
+        Transform menuRoot = dimRt;
+
+        Text title = MakeText(menuRoot, "PauseTitle", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+            new Vector2(0f, 240f), new Vector2(600f, 80f), 44, TextAnchor.MiddleCenter, "RUKA HUA");
+        Shadow titleSh = title.gameObject.AddComponent<Shadow>();
+        titleSh.effectColor = new Color(0f, 0f, 0f, 0.9f);
+        titleSh.effectDistance = new Vector2(3f, -3f);
+
+        Button resumeBtn = MakeButton(menuRoot, "ResumeBtn", "JAARI RAKHO",
+            new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 140f), new Vector2(320f, 64f), 26);
+        resumeBtn.onClick.AddListener(delegate { AudioManager.PlayUIClick(); TogglePause(); });
+
+        Button restartMenuBtn = MakeButton(menuRoot, "PauseRestartBtn", "DOBARA KHELO",
+            new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 60f), new Vector2(320f, 64f), 26);
+        restartMenuBtn.onClick.AddListener(delegate
+        {
+            AudioManager.PlayUIClick();
+            if (gameManager != null) gameManager.Restart();
+        });
+
+        settingsButton = MakeButton(menuRoot, "SettingsBtn", "SETTINGS",
+            new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, -20f), new Vector2(320f, 64f), 26);
+        settingsButtonLabel = settingsButton.transform.Find("Label").GetComponent<Text>();
+        settingsButton.onClick.AddListener(delegate
+        {
+            AudioManager.PlayUIClick();
+            SetSettingsOpen(!IsSettingsOpen);
+        });
+
+        // Settings panel (660x190, centred at (0, -205) inside the
+        // menu). Children are anchored top-left of the panel; rows at
+        // y -36 (AWAAZ), -96 (QUALITY), -156 (SENSITIVITY).
+        GameObject setGO = new GameObject("SettingsPanel");
+        RectTransform setRt = setGO.AddComponent<RectTransform>();
+        setRt.SetParent(menuRoot, false);
+        setRt.anchorMin = new Vector2(0.5f, 0.5f);
+        setRt.anchorMax = new Vector2(0.5f, 0.5f);
+        setRt.anchoredPosition = new Vector2(0f, -205f);
+        setRt.sizeDelta = new Vector2(660f, 190f);
+        Image setBg = setGO.AddComponent<Image>();
+        setBg.color = new Color(0.05f, 0.05f, 0.08f, 0.85f);
+        ApplyUiMaterial(setBg, false);
+        settingsPanel = setGO;
+        Transform setRoot = setRt;
+
+        // (a) Volume: label + slider (0..1) + percent. Initial value =
+        // AudioManager.MasterVolume (Worker A owns it); moving the
+        // slider calls AudioManager.SetMasterVolume live. No separate
+        // PlayerPrefs key — volume persists via AudioManager's
+        // "FV_MasterVolume".
+        MakeText(setRoot, "AwaazLabel", new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(99f, -36f), new Vector2(150f, 40f), 20, TextAnchor.MiddleLeft, "AWAAZ");
+        float startVolume = 1f;
+        try { startVolume = AudioManager.MasterVolume; } catch (System.Exception) { startVolume = 1f; }
+        Slider volumeSlider = MakeSlider(setRoot, "VolumeSlider", new Vector2(330f, -36f),
+            new Vector2(300f, 28f), 0f, 1f, Mathf.Clamp01(startVolume));
+        volumeValueText = MakeText(setRoot, "VolumeValue", new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(570f, -36f), new Vector2(120f, 40f), 20, TextAnchor.MiddleCenter,
+            Mathf.RoundToInt(Mathf.Clamp01(startVolume) * 100f) + "%");
+        volumeSlider.onValueChanged.AddListener(delegate(float v)
+        {
+            AudioManager.SetMasterVolume(v);
+            if (volumeValueText != null) volumeValueText.text = Mathf.RoundToInt(v * 100f) + "%";
+        });
+
+        // (b) Quality: MEDIUM / HIGH toggle buttons, one active at a
+        // time. Persists PlayerPrefs "FV_Quality" (0 = Medium default,
+        // 1 = High). Applies via QualitySettings.SetQualityLevel AND
+        // the URP renderScale (see ApplyQuality).
+        MakeText(setRoot, "QualityLabel", new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(99f, -96f), new Vector2(150f, 40f), 20, TextAnchor.MiddleLeft, "QUALITY");
+        mediumQualityButton = MakeButton(setRoot, "QualityMedium", "MEDIUM",
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(250f, -96f), new Vector2(140f, 48f), 20);
+        mediumQualityButton.onClick.AddListener(delegate { AudioManager.PlayUIClick(); ApplyQuality(0); });
+        highQualityButton = MakeButton(setRoot, "QualityHigh", "HIGH",
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(410f, -96f), new Vector2(140f, 48f), 20);
+        highQualityButton.onClick.AddListener(delegate { AudioManager.PlayUIClick(); ApplyQuality(1); });
+
+        // (c) Sensitivity: slider 0.5..2.0, default 1.0, persists
+        // PlayerPrefs "FV_Sensitivity"; applies as a multiplier on
+        // CameraFollow drag sensitivity (see ApplySensitivity).
+        MakeText(setRoot, "SensitivityLabel", new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(99f, -156f), new Vector2(150f, 40f), 18, TextAnchor.MiddleLeft, "SENSITIVITY");
+        float startSens = Mathf.Clamp(PlayerPrefs.GetFloat(kSensitivityPref, 1f), 0.5f, 2.0f);
+        Slider sensSlider = MakeSlider(setRoot, "SensitivitySlider", new Vector2(330f, -156f),
+            new Vector2(300f, 28f), 0.5f, 2.0f, startSens);
+        sensitivityValueText = MakeText(setRoot, "SensitivityValue", new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(570f, -156f), new Vector2(120f, 40f), 20, TextAnchor.MiddleCenter,
+            startSens.ToString("0.0") + "x");
+        sensSlider.onValueChanged.AddListener(delegate(float v) { ApplySensitivity(v, true); });
+
+        // Apply the saved settings now (slider values above were set
+        // BEFORE their listeners were added, so nothing is double-saved).
+        ApplySensitivity(startSens, false);
+        ApplyQuality(PlayerPrefs.GetInt(kQualityPref, 0));
+
+        settingsPanel.SetActive(false);
+        pauseMenuPanel.SetActive(false);
     }
 
     // One joystick direction triangle (decorative — never eats touches).
@@ -881,6 +1195,68 @@ public class MobileControls : MonoBehaviour
         fill.color = fillColor;
         ApplyUiMaterial(fill, false);
         return fill;
+    }
+
+    // PHASE 9 (Worker B): runtime-built Unity UI Slider (dark track +
+    // amber fill + white circle handle). Same ApplyUiMaterial /
+    // WhiteSprite pattern as the rest of the HUD. The caller sets the
+    // initial value BEFORE adding its onValueChanged listener, so
+    // building the slider never fires the callback.
+    private Slider MakeSlider(Transform parent, string name, Vector2 anchoredPos, Vector2 size,
+        float minValue, float maxValue, float value)
+    {
+        GameObject go = new GameObject(name);
+        RectTransform rt = go.AddComponent<RectTransform>();
+        rt.SetParent(parent, false);
+        rt.anchorMin = new Vector2(0f, 1f);
+        rt.anchorMax = new Vector2(0f, 1f);
+        rt.anchoredPosition = anchoredPos;
+        rt.sizeDelta = size;
+        Image bg = go.AddComponent<Image>();
+        bg.color = new Color(0f, 0f, 0f, 0.55f);
+        ApplyUiMaterial(bg, false);
+        Slider s = go.AddComponent<Slider>();
+        s.targetGraphic = bg;
+        s.minValue = minValue;
+        s.maxValue = maxValue;
+        s.value = value;
+
+        GameObject fillAreaGO = new GameObject("Fill Area");
+        RectTransform fillAreaRt = fillAreaGO.AddComponent<RectTransform>();
+        fillAreaRt.SetParent(rt, false);
+        fillAreaRt.anchorMin = Vector2.zero;
+        fillAreaRt.anchorMax = Vector2.one;
+        fillAreaRt.offsetMin = Vector2.zero;
+        fillAreaRt.offsetMax = Vector2.zero;
+        GameObject fillGO = new GameObject("Fill");
+        RectTransform fillRt = fillGO.AddComponent<RectTransform>();
+        fillRt.SetParent(fillAreaRt, false);
+        fillRt.anchorMin = new Vector2(0f, 0f);
+        fillRt.anchorMax = new Vector2(0f, 1f);
+        fillRt.offsetMin = Vector2.zero;
+        fillRt.offsetMax = Vector2.zero;
+        Image fillImg = fillGO.AddComponent<Image>();
+        fillImg.color = new Color(0.95f, 0.7f, 0.2f, 0.95f);
+        ApplyUiMaterial(fillImg, false);
+        s.fillRect = fillRt;
+
+        GameObject handleAreaGO = new GameObject("Handle Slide Area");
+        RectTransform handleAreaRt = handleAreaGO.AddComponent<RectTransform>();
+        handleAreaRt.SetParent(rt, false);
+        handleAreaRt.anchorMin = Vector2.zero;
+        handleAreaRt.anchorMax = Vector2.one;
+        handleAreaRt.offsetMin = Vector2.zero;
+        handleAreaRt.offsetMax = Vector2.zero;
+        GameObject handleGO = new GameObject("Handle");
+        RectTransform handleRt = handleGO.AddComponent<RectTransform>();
+        handleRt.SetParent(handleAreaRt, false);
+        handleRt.sizeDelta = new Vector2(28f, 28f);
+        Image handleImg = handleGO.AddComponent<Image>();
+        handleImg.color = Color.white;
+        ApplyUiMaterial(handleImg, false);
+        handleImg.sprite = ControlIcons.CircleSprite();
+        s.handleRect = handleRt;
+        return s;
     }
 
     // PHASE 8 (Worker A): round pause button with two code-drawn white

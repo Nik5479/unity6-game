@@ -785,6 +785,15 @@ public class VillageBuilder : MonoBehaviour
         // cost logged.
         WarmupShaders();
         RunStep("SetupSystems", SetupSystems);
+        // PHASE 9: day starts here — the core gate opens and the player
+        // starts playing (DayNightCycle phase 0, day, was created in
+        // SetupSystems just above). Wind-only day ambience (0.12, no
+        // crickets); the existing OnNightStart delegate later fades it
+        // to night ambience (wind 0.45 + crickets 0.32). Called once —
+        // OpenCoreGate is idempotent (coreGateOpened guard) — never
+        // per frame. The pre-load pending gate inside StartDayAmbience
+        // covers a gate opening before the clips finished loading.
+        AudioManager.StartDayAmbience();
         RunStep("SceneAmbience", SetupSceneAmbience);
         // ROUND 4 (loading): the core village is built — release the input
         // gate and show the HUD. This runs for every exit (normal core

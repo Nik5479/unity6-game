@@ -942,7 +942,49 @@ public class ScreenshotTest
         Assert.IsNotNull(shot20, "Screenshot 20 (lane night) failed to render");
         Assert.IsTrue(File.Exists(shot20), "Screenshot 20 file missing: " + shot20);
 
-        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20);
+        // PHASE 9 (Worker C), shot 22: torch-night — the same lane-night
+        // pose as shot 20 (down the north lane toward the chowk lamp),
+        // with the torch ON: one frame proving torch feel + night fog +
+        // moonlight together. The torch is switched on through the wired
+        // TorchController (GameManager.torch — the field ScreenshotTest
+        // already reads by reflection elsewhere); the battery is set to
+        // full first so a dead battery can never block the shot. If the
+        // torch cannot be switched on, FAIL loudly and leave the shot
+        // out — a torch-off frame must never be filed as torch-night.
+        // Restored to OFF afterwards so no state leaks (this is the
+        // last shot; the camera is restored to the saved pose too).
+        Behaviour followTorch = cam.GetComponent("CameraFollow") as Behaviour;
+        if (followTorch != null) followTorch.enabled = false;
+        Component torchComp = null;
+        Component gmTorch = FindComponent("GameManager");
+        if (gmTorch != null)
+        {
+            FieldInfo torchField = gmTorch.GetType().GetField("torch");
+            if (torchField != null) torchComp = torchField.GetValue(gmTorch) as Component;
+        }
+        Assert.IsNotNull(torchComp, "Torch-night shot: GameManager.torch is null — the TorchController is not wired, the torch cannot be switched on from the test");
+        MethodInfo torchSetBattery = torchComp.GetType().GetMethod("SetBatteryLevel");
+        Assert.IsNotNull(torchSetBattery, "Torch-night shot: TorchController.SetBatteryLevel(float) missing — cannot guarantee a charged battery before switching the torch on");
+        torchSetBattery.Invoke(torchComp, new object[] { 100f });
+        PropertyInfo torchIsOn = torchComp.GetType().GetProperty("IsOn");
+        Assert.IsNotNull(torchIsOn, "Torch-night shot: TorchController.IsOn property missing — cannot verify the torch switched on");
+        MethodInfo torchToggle = torchComp.GetType().GetMethod("Toggle");
+        Assert.IsNotNull(torchToggle, "Torch-night shot: TorchController.Toggle() missing — the torch cannot be switched on from the test");
+        if (!(bool)torchIsOn.GetValue(torchComp, null)) torchToggle.Invoke(torchComp, null);
+        Assert.IsTrue((bool)torchIsOn.GetValue(torchComp, null),
+            "Torch-night shot: torch did NOT switch on (IsOn stayed false after Toggle with a full battery) — leaving the shot out, see the log");
+        cam.transform.position = new Vector3(-1.5f, 2.2f, 10f);
+        cam.transform.LookAt(new Vector3(2.5f, 1.5f, 1.5f));
+        yield return null;
+        string shotTorch = RenderScreenshot(cam, "torch-night.png", 1280, 720);
+        if ((bool)torchIsOn.GetValue(torchComp, null)) torchToggle.Invoke(torchComp, null);
+        cam.transform.position = savedPos;
+        cam.transform.rotation = savedRot;
+        if (followTorch != null) followTorch.enabled = true;
+        Assert.IsNotNull(shotTorch, "Screenshot 22 (torch night) failed to render");
+        Assert.IsTrue(File.Exists(shotTorch), "Screenshot 22 file missing: " + shotTorch);
+
+        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20 + " | " + shotTorch);
         yield return null;
     }
 
