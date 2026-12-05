@@ -1167,25 +1167,32 @@ public class FullRouteTest
         {
             yield break;
         }
+        yield return EnsureSceneLenient();
+        if (GameObject.Find("ModelsLoaded") == null)
+        {
+            Debug.LogWarning("[FullRouteTest][Meera] ModelsLoaded never appeared — probe aborted (no failure)");
+            yield break;
+        }
+        yield return new WaitForSeconds(1.5f);
         try
         {
-            yield return EnsureSceneLenient();
-            if (GameObject.Find("ModelsLoaded") == null)
-            {
-                Debug.LogWarning("[FullRouteTest][Meera] ModelsLoaded never appeared — probe aborted (no failure)");
-                yield break;
-            }
-            yield return new WaitForSeconds(1.5f);
             LogNpcRig("Meera");
             LogNpcRig("Pujari");
             LogNpcRig("Villager_Man");
-            yield return MeeraLegSwingSample();
-            LogClipPathEvidence();
         }
         catch (System.Exception e)
         {
             // Logging-only probe: an exception in the probe itself must
             // never fail the suite — it is evidence, not a verdict.
+            Debug.LogWarning("[FullRouteTest][Meera] Probe threw (logged, not a failure): " + e.GetType().Name + ": " + e.Message);
+        }
+        yield return MeeraLegSwingSample();
+        try
+        {
+            LogClipPathEvidence();
+        }
+        catch (System.Exception e)
+        {
             Debug.LogWarning("[FullRouteTest][Meera] Probe threw (logged, not a failure): " + e.GetType().Name + ": " + e.Message);
         }
         yield return null;
@@ -1415,9 +1422,9 @@ public class FullRouteTest
         Assert.IsNotNull(m_cam, "[FullRouteTest] Main Camera not found in Main scene");
         m_gm = FindComponent("GameManager");
         Assert.IsNotNull(m_gm, "[FullRouteTest] GameManager not found in Main scene");
-        m_missions = GetFieldObject(m_gm, "missions", "MissionManager");
-        m_dialogue = GetFieldObject(m_gm, "dialogue", "DialogueManager");
-        m_torch = GetFieldObject(m_gm, "torch", "TorchController");
+        m_missions = (Component)GetFieldObject(m_gm, "missions", "MissionManager");
+        m_dialogue = (Component)GetFieldObject(m_gm, "dialogue", "DialogueManager");
+        m_torch = (Component)GetFieldObject(m_gm, "torch", "TorchController");
         m_monster = FindComponent("MonsterKnock");
         Assert.IsNotNull(m_monster, "[FullRouteTest] MonsterKnock not found in Main scene");
         m_cycle = FindComponent("DayNightCycle");
@@ -1437,9 +1444,9 @@ public class FullRouteTest
         m_gm = FindComponent("GameManager");
         if (m_gm != null)
         {
-            m_missions = GetFieldObjectLenient(m_gm, "missions");
-            m_dialogue = GetFieldObjectLenient(m_gm, "dialogue");
-            m_torch = GetFieldObjectLenient(m_gm, "torch");
+            m_missions = (Component)GetFieldObjectLenient(m_gm, "missions");
+            m_dialogue = (Component)GetFieldObjectLenient(m_gm, "dialogue");
+            m_torch = (Component)GetFieldObjectLenient(m_gm, "torch");
         }
         m_monster = FindComponent("MonsterKnock");
         m_cycle = FindComponent("DayNightCycle");
