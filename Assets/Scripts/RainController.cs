@@ -191,7 +191,6 @@ public class RainController : MonoBehaviour
         renderer.renderMode = ParticleSystemRenderMode.Stretch;
         renderer.lengthScale = 2.0f;
         renderer.velocityScale = 0f;
-        renderer.cameraScale = 0f;
         renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         renderer.receiveShadows = false;
         Material streakMat = MakeStreakMaterial();
