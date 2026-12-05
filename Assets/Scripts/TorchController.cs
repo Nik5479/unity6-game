@@ -17,6 +17,23 @@ public class TorchController : MonoBehaviour
     public float MaxBattery { get { return 100f; } }
     private bool lowWarned;
 
+    // PHASE 10 (Worker A, torch-beam fix): the ON intensity.
+    // Was 3.2. Phase 9 proved 3.2 is invisible in torch-night.png:
+    // the beam region (lower-centre lane) brightened by only
+    // +0.88/255 luminance vs the torch-off lane-night.png, i.e. the
+    // torch added ~3% on top of the night ambient floor (ambientLight
+    // 0.40 + moonlight 0.5). URP point/spot lights fall off as
+    // 1/d^2, so at 5 m the old torch delivered 3.2/25 = 0.13
+    // irradiance against a 0.40 ambient floor — it never stood a
+    // chance. 16 delivers 16/25 = 0.64 at the 5-6 m pool centre
+    // (beats the ambient floor, so the pool reads warm against the
+    // night), 16/64 = 0.25 at the 8 m chowk (a visible warm lift,
+    // not a washout), and 16/9 = 1.78 at 3 m — bright near-field
+    // pool, but the ground is dark mud under ACES tonemapping, so
+    // it rolls off warm, not clipped white. No new light, no URP
+    // cap change: this is the same single spotlight, brighter.
+    private const float kOnIntensity = 16f;
+
     private Light torch;
 
     void Awake()
@@ -27,7 +44,20 @@ public class TorchController : MonoBehaviour
         GameObject go = new GameObject("TorchLight");
         go.transform.SetParent(cam.transform, false);
         go.transform.localPosition = new Vector3(0.25f, -0.18f, 0.35f);
-        go.transform.localRotation = Quaternion.Euler(6f, 0f, 0f);
+        // PHASE 10 (Worker A, torch-beam fix): pitch the beam down
+        // 15 deg from the camera axis (was 6 deg). The lane-night
+        // camera looks ~4.6 deg down, so the old beam axis ran
+        // ~10.6 deg down and its pool centre landed ~10.8 m out —
+        // at/past the chowk lamp, where the lamp already lights the
+        // ground and the torch adds least contrast, while the
+        // mid-lane (4-6 m, dead centre of frame) got only the
+        // cone's upper edge. At 15 deg the axis runs ~19.6 deg down
+        // and the pool centre lands ~5.7 m ahead (torch ~2.0 m up:
+        // 2.02/tan(19.6 deg)), i.e. a bright warm ellipse in the
+        // lower-centre of the frame, fading down the lane toward
+        // the chowk. Cone (42 deg) and range (16 m) are unchanged:
+        // the pool still spans ~2.4 m out to the chowk.
+        go.transform.localRotation = Quaternion.Euler(15f, 0f, 0f);
         torch = go.AddComponent<Light>();
         torch.type = LightType.Spot;
         torch.color = new Color(1f, 0.9f, 0.68f);
@@ -99,7 +129,7 @@ public class TorchController : MonoBehaviour
         IsOn = on;
         if (torch != null)
         {
-            torch.intensity = IsOn ? 3.2f : 0f;
+            torch.intensity = IsOn ? kOnIntensity : 0f;
         }
         if (GameManager.Instance != null)
         {

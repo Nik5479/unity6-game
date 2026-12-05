@@ -977,14 +977,78 @@ public class ScreenshotTest
         cam.transform.LookAt(new Vector3(2.5f, 1.5f, 1.5f));
         yield return null;
         string shotTorch = RenderScreenshot(cam, "torch-night.png", 1280, 720);
+        // PHASE 10 (Worker A): the torch-night guard — a torch-off
+        // frame must never again pass as torch-night. Phase 9 proved
+        // the two shots were near-identical (beam-region mean
+        // luminance delta +0.88/255 with the torch ON at intensity
+        // 3.2). So render the SAME camera pose with the torch OFF
+        // and require a real pixel difference in the beam region.
+        // The off-frame is rendered IMMEDIATELY, with no yield in
+        // between: any Update() between the two renders would move
+        // NPCs and re-roll the chowk lamp flicker
+        // (DayNightCycle.ApplyNight), both of which change the same
+        // pixels the guard measures. Light.intensity is read
+        // synchronously by cam.Render(), so no frame wait is needed
+        // for the toggle to take effect. The torch stays OFF
+        // afterwards (the existing restore below).
         if ((bool)torchIsOn.GetValue(torchComp, null)) torchToggle.Invoke(torchComp, null);
+        string shotTorchOff = RenderScreenshot(cam, "torch-off.png", 1280, 720);
+        Assert.IsNotNull(shotTorchOff, "Torch-off comparison frame failed to render");
+        Assert.IsTrue(File.Exists(shotTorchOff), "Torch-off comparison file missing: " + shotTorchOff);
+        // Beam-region pixel check (inlined here so the whole guard
+        // lives in this one section; sampling mirrors
+        // AssertMoonHaloPixels above and reuses SampleLum).
+        // Texture2D origin is bottom-left: the re-aimed pool sits
+        // lower-centre of frame (pool centre ~5.7 m ahead, ~74%
+        // down a 70 deg FOV frame), so sample x 0.30-0.70,
+        // y 0.05-0.45 on a 9x5 grid (45 points). Threshold 0.012
+        // in 0-1 luminance (~3.1/255): ~2.7x above the broken
+        // Phase 9 delta (0.0045) and ~2x below the expected fixed
+        // delta (0.02-0.035 at intensity 16 — 5x the old photon
+        // contribution, plus the pool centre now lands in-region).
+        {
+            byte[] onBytes = File.ReadAllBytes(shotTorch);
+            byte[] offBytes = File.ReadAllBytes(shotTorchOff);
+            Texture2D texOn = new Texture2D(2, 2);
+            Texture2D texOff = new Texture2D(2, 2);
+            Assert.IsTrue(texOn.LoadImage(onBytes), "Could not load torch-night.png for beam pixel sampling");
+            Assert.IsTrue(texOff.LoadImage(offBytes), "Could not load torch-off.png for beam pixel sampling");
+            Assert.AreEqual(texOn.width, texOff.width, "Torch on/off frames differ in width — same camera pose expected");
+            Assert.AreEqual(texOn.height, texOff.height, "Torch on/off frames differ in height — same camera pose expected");
+            int w = texOn.width, h = texOn.height;
+            float lumOn = 0f, lumOff = 0f;
+            int n = 0;
+            for (int gx = 0; gx < 9; gx++)
+            {
+                for (int gy = 0; gy < 5; gy++)
+                {
+                    int px = (int)((0.30f + 0.05f * gx) * w);
+                    int py = (int)((0.05f + 0.10f * gy) * h);
+                    lumOn += SampleLum(texOn, px, py);
+                    lumOff += SampleLum(texOff, px, py);
+                    n++;
+                }
+            }
+            lumOn /= n;
+            lumOff /= n;
+            float beamDelta = lumOn - lumOff;
+            Debug.Log("[Test] TorchBeamPixels on=" + lumOn.ToString("F4")
+                + " off=" + lumOff.ToString("F4") + " delta=" + beamDelta.ToString("F4")
+                + " (threshold 0.012, n=" + n + ")");
+            Object.Destroy(texOn);
+            Object.Destroy(texOff);
+            Assert.IsTrue(beamDelta > 0.012f,
+                "Torch beam NOT visible: beam-region mean luminance delta=" + beamDelta.ToString("F4")
+                + " (on=" + lumOn.ToString("F4") + " off=" + lumOff.ToString("F4")
+                + ", threshold 0.012) — torch-night.png is near-identical to the torch-off frame, see torch-off.png");
+        }
         cam.transform.position = savedPos;
         cam.transform.rotation = savedRot;
         if (followTorch != null) followTorch.enabled = true;
         Assert.IsNotNull(shotTorch, "Screenshot 22 (torch night) failed to render");
         Assert.IsTrue(File.Exists(shotTorch), "Screenshot 22 file missing: " + shotTorch);
 
-        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20 + " | " + shotTorch);
+        Debug.Log("[Test] Screenshots: " + shot1 + " | " + shot2 + " | " + shot5 + " | " + shot6 + " | " + shot7 + " | " + shot8 + " | " + shot9 + " | " + shot13 + " | " + shot11 + " | " + shot12 + " | " + shot15 + " | " + shot16 + " | " + shot17 + " | " + shot19 + " | " + shot21 + " | " + shot10 + " | " + shot3 + " | " + shot4 + " | " + shotHalo + " | " + shot20 + " | " + shotTorch + " | " + shotTorchOff);
         yield return null;
     }
 
