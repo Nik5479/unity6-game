@@ -545,6 +545,15 @@ public class FullRouteTest
         Assert.IsTrue(walking,
             "[FullRouteTest] Monster never reached stage 2 (walking to the door) within 15 s sim after nightfall (stage="
             + MonsterStage() + ") — the knock never started");
+        // FIXUP 6 (2026-12-05): re-fetch the monster transform here.
+        // The HellDemon night load swaps the capsule monster for the
+        // real demon ~0.6 s after nightfall (MonsterKnock replaces the
+        // Transform) — the `mon` fetched above can be the destroyed
+        // capsule by now, and reading .position on it throws
+        // MissingReferenceException (CI run 47491942689). Re-fetching
+        // reads the live MonsterKnock.monster field each time.
+        mon = MonsterTransform();
+        Assert.IsNotNull(mon, "[FullRouteTest] MonsterKnock.monster transform is null after the stage-2 wait — cannot check the night pause");
         Vector3 before = mon.position;
         MethodInfo togglePause = m_ui.GetType().GetMethod("TogglePause", BindingFlags.NonPublic | BindingFlags.Instance);
         Assert.IsNotNull(togglePause, "[FullRouteTest] MobileControls.TogglePause missing — cannot check the night pause");
@@ -562,6 +571,9 @@ public class FullRouteTest
         yield return null;
         Assert.AreEqual(1f, Time.timeScale, 0.001f, "[FullRouteTest] Time.timeScale is not 1 after unpausing at night");
         yield return new WaitForSeconds(2f);
+        // FIXUP 6: re-fetch again — same HellDemon-swap hazard as above.
+        mon = MonsterTransform();
+        Assert.IsNotNull(mon, "[FullRouteTest] MonsterKnock.monster transform is null after unpausing — cannot check the monster moved again");
         float moved = FlatDist(before, mon.position);
         Assert.Greater(moved, 0.2f,
             "[FullRouteTest] Monster did not move again after unpausing at night (moved " + moved.ToString("F2")

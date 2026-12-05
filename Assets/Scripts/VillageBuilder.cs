@@ -3764,14 +3764,25 @@ public class VillageBuilder : MonoBehaviour
         // r=2.0 skips exactly that slot (neighbours on the line are
         // 5 m away; (21, 9) and (21, 14) are already skipped by the
         // temple keep-out above).
+        // PHASE 10 FIXUP 6 (2026-12-05, CI run 47491942689): the
+        // (21, -1) ring-1 banyan ALSO goes — its LIVE canopy radius is
+        // 7.39 m and its trunk stands 6.32 m from the hero banyan at
+        // (19, 5), so the hero tree's trunk is INSIDE its sphere and
+        // every view ray ending at the hero tree is rejected (the
+        // (21, 4) keep-out alone left 123/144 poses PoseClear-rejected,
+        // mostly on this sphere). Same precedent as the mango and the
+        // (21, 4) banyan. r=2.0 skips exactly that slot (neighbours on
+        // the line are 5 m away). The (21, -6) clone stays: its sphere
+        // (r 5.88 m, 11.2 m away) does not engulf the hero tree, it only
+        // blocks some south cameras, which PoseClear rejects per-pose.
         Vector3[] keepOut = new Vector3[]
         {
             new Vector3(0f, 0f, 20.5f), new Vector3(21f, 0f, 12f),
             new Vector3(-21f, 0f, 9f), new Vector3(-21f, 0f, 4f), new Vector3(-21f, 0f, -1f),
             new Vector3(-21f, 0f, 14f), new Vector3(-21f, 0f, -6f),
-            new Vector3(21f, 0f, 4f),
+            new Vector3(21f, 0f, 4f), new Vector3(21f, 0f, -1f),
         };
-        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
+        float[] keepOutR = new float[] { 3.5f, 4.5f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
         for (int k = 0; k < keepOut.Length; k++)
         {
             float dx = pos.x - keepOut[k].x, dz = pos.z - keepOut[k].z;
